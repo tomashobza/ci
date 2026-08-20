@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { OutputHandle } from '../output';
 import type { SourceControlCheckout } from '../../source-control';
 
 export type RunStepInput = {
@@ -10,7 +11,12 @@ export type RunStepInput = {
   timeoutMs?: number;
   source: SourceControlCheckout;
   extraEnv?: Record<string, string>;
-  // Snapshot TTL in seconds. Omitted falls back to the sandbox default (3 days).
+  // Explicit outputs restored after the temporary source checkout, in order.
+  inputs?: OutputHandle[];
+  // Relative workspace directories to capture after successful execution.
+  // Undefined retains the legacy workspace snapshot; an empty list captures none.
+  outputPaths?: string[];
+  // Backup TTL in seconds. Omitted falls back to the sandbox default (3 days).
   ttlSeconds?: number;
 };
 
@@ -24,7 +30,9 @@ export type RunOutput = {
 };
 
 export type RunStepResult<S> = RunOutput & {
+  // Legacy workspace lineage, retained until the public API cutover.
   snapshot?: S;
+  outputs?: OutputHandle[];
 };
 
 export interface Runner<S> {

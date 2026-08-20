@@ -2,7 +2,7 @@
 
 ## Status
 
-Active. Phase 1 is complete; workflow behavior has not changed yet.
+Active. Phases 1 and 2 are complete; public workflow behavior has not changed yet.
 
 ## Goal
 
@@ -209,7 +209,7 @@ No workflow behavior changes.
 
 Review scope: types, pure key/path logic, cache storage schema, and focused tests.
 
-### Phase 2: Sandbox input/output primitives
+### Phase 2: Sandbox input/output primitives — complete
 
 Teach `SandboxRunner` the new filesystem behavior while retaining old orchestration temporarily.
 

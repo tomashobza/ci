@@ -9,6 +9,11 @@ import {
   checkoutSourceScript,
 } from '../../shared/source-checkout';
 import { slugify } from '../../shared/slugify';
+import {
+  isWorkspaceOutputPath,
+  normalizeOutputPath,
+  type OutputHandle,
+} from '../output';
 import type { RunStepInput, RunStepResult, Runner } from './runner';
 
 // Sandbox implementation limits. Pipeline-facing command and Snapshot
@@ -31,13 +36,18 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
   constructor(private readonly env: Bindings) {}
 
   /**
-   * Copies source, runs the command, and snapshots `/workspace` after a
-   * successful exit. A restored Snapshot is overlaid with the current source.
-   * Large log streams keep the Sandbox alive until they are read or cancelled.
+   * Copies source, restores explicit inputs in order, runs the command, and
+   * captures declared output directories after a successful exit. Until the
+   * orchestration cutover, callers without outputPaths retain the legacy
+   * `/workspace` snapshot behavior. Large log streams keep the Sandbox alive
+   * until they are read or cancelled.
    */
   async run(
     input: RunStepInput & { restore?: DirectoryBackup }
   ): Promise<RunStepResult<DirectoryBackup>> {
+    const outputPaths = input.outputPaths?.map(normalizeOutputPath);
+    const inputs = input.inputs?.map(toDirectoryBackup) ?? [];
+
     // create the sandbox handle
     const sandbox = getSandbox(this.env.SANDBOX, createRunnerId(input.label), {
       transport: 'http',
@@ -70,6 +80,12 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
         });
       }
 
+      for (const restored of inputs) {
+        // Restore order defines how overlapping parent and child inputs compose.
+        // eslint-disable-next-line no-await-in-loop
+        await sandbox.restoreBackup(restored);
+      }
+
       const proc = await sandbox.startProcess(
         `(${input.command}) > ${STDOUT_FILE} 2> ${STDERR_FILE}`,
         {
@@ -90,19 +106,26 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
         return { exitCode, logs: preview, preview };
       }
 
-      const snapshot = await sandbox.createBackup({
-        dir: WORKSPACE_DIR,
-        name: input.label,
-        multipart: true,
-        ttl: input.ttlSeconds,
-      });
+      const captured =
+        outputPaths === undefined
+          ? {
+              snapshot: await sandbox.createBackup({
+                dir: WORKSPACE_DIR,
+                name: input.label,
+                multipart: true,
+                ttl: input.ttlSeconds,
+              }),
+            }
+          : {
+              outputs: await captureOutputs(sandbox, input, outputPaths),
+            };
       const rawLogs = await readLogs(sandbox);
       const streams = [rawLogs.stdout, rawLogs.stderr].filter(
         (value): value is ReadableStream<Uint8Array> =>
           typeof value !== 'string'
       );
       if (streams.length === 0) {
-        return { exitCode, logs: rawLogs, preview, snapshot };
+        return { exitCode, logs: rawLogs, preview, ...captured };
       }
 
       let remainingStreams = streams.length;
@@ -126,7 +149,7 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
               : withCleanup(rawLogs.stderr, releaseStream),
         },
         preview,
-        snapshot,
+        ...captured,
       };
     } finally {
       if (!cleanupTransferredToStreams) {
@@ -134,6 +157,66 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
       }
     }
   }
+}
+
+async function captureOutputs(
+  sandbox: ReturnType<typeof getSandbox>,
+  input: Pick<RunStepInput, 'label' | 'ttlSeconds'>,
+  paths: string[]
+): Promise<OutputHandle[]> {
+  for (const path of paths) {
+    // Validate all declarations before creating any backup so a missing later
+    // output does not leave a partially captured result.
+    // eslint-disable-next-line no-await-in-loop
+    const result = await sandbox.exec(`test -d ${shellQuote(path)}`, {
+      cwd: '/',
+      timeout: 30_000,
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `${input.label} did not produce output directory ${path}`
+      );
+    }
+  }
+
+  const outputs: OutputHandle[] = [];
+  for (const [index, path] of paths.entries()) {
+    // Backup creation is intentionally ordered to match output declarations.
+    // eslint-disable-next-line no-await-in-loop
+    const backup = await sandbox.createBackup({
+      dir: path,
+      name: `${input.label}-${index + 1}`,
+      multipart: true,
+      ttl: input.ttlSeconds,
+    });
+    outputs.push({
+      id: backup.id,
+      path,
+      ...(backup.localBucket === undefined
+        ? {}
+        : { localBucket: backup.localBucket }),
+    });
+  }
+  return outputs;
+}
+
+function toDirectoryBackup(input: OutputHandle): DirectoryBackup {
+  if (!isWorkspaceOutputPath(input.path)) {
+    throw new Error(
+      `input path must be inside ${WORKSPACE_DIR}: ${input.path}`
+    );
+  }
+  return {
+    id: input.id,
+    dir: input.path,
+    ...(input.localBucket === undefined
+      ? {}
+      : { localBucket: input.localBucket }),
+  };
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
 async function readLogs(sandbox: ReturnType<typeof getSandbox>) {

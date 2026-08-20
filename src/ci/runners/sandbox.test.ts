@@ -51,6 +51,107 @@ describe('SandboxRunner', () => {
     );
   });
 
+  it('restores explicit inputs in declaration order before the command', async () => {
+    const sandbox = fakeSandbox();
+    mocks.getSandbox.mockReturnValue(sandbox);
+
+    await runner().run({
+      ...input,
+      inputs: [
+        { id: 'source', path: '/workspace' },
+        {
+          id: 'dependencies',
+          path: '/workspace/node_modules',
+          localBucket: true,
+        },
+      ],
+    });
+
+    expect(sandbox.restoreBackup).toHaveBeenNthCalledWith(1, {
+      id: 'source',
+      dir: '/workspace',
+    });
+    expect(sandbox.restoreBackup).toHaveBeenNthCalledWith(2, {
+      id: 'dependencies',
+      dir: '/workspace/node_modules',
+      localBucket: true,
+    });
+    expect(sandbox.restoreBackup.mock.invocationCallOrder[0]).toBeLessThan(
+      sandbox.restoreBackup.mock.invocationCallOrder[1]!
+    );
+    expect(sandbox.restoreBackup.mock.invocationCallOrder[1]).toBeLessThan(
+      sandbox.startProcess.mock.invocationCallOrder[0]!
+    );
+  });
+
+  it('captures explicit outputs in declaration order without a lineage snapshot', async () => {
+    const sandbox = fakeSandbox();
+    mocks.getSandbox.mockReturnValue(sandbox);
+
+    const result = await runner().run({
+      ...input,
+      outputPaths: ['./', 'node_modules'],
+    });
+
+    expect(result).toEqual({
+      exitCode: 0,
+      logs: { stdout: 'stdout', stderr: 'stderr' },
+      preview: { stdout: 'stdout tail', stderr: 'stderr tail' },
+      outputs: [
+        { id: 'backup-1', path: '/workspace' },
+        { id: 'backup-2', path: '/workspace/node_modules' },
+      ],
+    });
+    expect(result).not.toHaveProperty('snapshot');
+    expect(sandbox.createBackup).toHaveBeenNthCalledWith(1, {
+      dir: '/workspace',
+      name: 'test-1',
+      multipart: true,
+      ttl: undefined,
+    });
+    expect(sandbox.createBackup).toHaveBeenNthCalledWith(2, {
+      dir: '/workspace/node_modules',
+      name: 'test-2',
+      multipart: true,
+      ttl: undefined,
+    });
+  });
+
+  it('captures no backup when outputs are explicitly empty', async () => {
+    const sandbox = fakeSandbox();
+    mocks.getSandbox.mockReturnValue(sandbox);
+
+    const result = await runner().run({ ...input, outputPaths: [] });
+
+    expect(result.outputs).toEqual([]);
+    expect(result).not.toHaveProperty('snapshot');
+    expect(sandbox.createBackup).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing output before capturing any backups', async () => {
+    const sandbox = fakeSandbox({ missingOutput: '/workspace/dist' });
+    mocks.getSandbox.mockReturnValue(sandbox);
+
+    await expect(
+      runner().run({ ...input, outputPaths: ['coverage', 'dist'] })
+    ).rejects.toThrow('test did not produce output directory /workspace/dist');
+    expect(sandbox.createBackup).not.toHaveBeenCalled();
+    expect(sandbox.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { outputPaths: ['../tmp'] },
+    { inputs: [{ id: 'unsafe', path: '/tmp' }] },
+  ])(
+    'rejects unsafe input and output paths before starting a sandbox',
+    async (change) => {
+      await expect(runner().run({ ...input, ...change })).rejects.toThrow(
+        /path/
+      );
+      expect(mocks.getSandbox).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects a cwd outside the workspace', async () => {
     const sandbox = fakeSandbox();
     mocks.getSandbox.mockReturnValue(sandbox);
@@ -62,11 +163,11 @@ describe('SandboxRunner', () => {
     expect(sandbox.destroy).toHaveBeenCalledOnce();
   });
 
-  it('does not create a backup for failed commands', async () => {
+  it('does not create outputs for failed commands', async () => {
     const sandbox = fakeSandbox({ exitCode: 1 });
     mocks.getSandbox.mockReturnValue(sandbox);
 
-    const result = await runner().run(input);
+    const result = await runner().run({ ...input, outputPaths: ['dist'] });
 
     expect(result).toMatchObject({
       exitCode: 1,
@@ -116,8 +217,10 @@ function fakeSandbox(options?: {
   exitCode?: number;
   largeStdout?: boolean;
   largeStderr?: boolean;
+  missingOutput?: string;
 }) {
   const encoder = new TextEncoder();
+  let backupCount = 0;
   return {
     restoreBackup: vi.fn().mockResolvedValue(undefined),
     exec: vi.fn().mockImplementation((command: string) => {
@@ -127,6 +230,13 @@ function fakeSandbox(options?: {
       if (command.includes('/tmp/ci-step.err')) {
         return Promise.resolve({ stdout: 'stderr tail' });
       }
+      if (
+        command.startsWith('test -d ') &&
+        options?.missingOutput &&
+        command.includes(options.missingOutput)
+      ) {
+        return Promise.resolve({ stdout: '', exitCode: 1 });
+      }
       return Promise.resolve({ stdout: '', exitCode: 0 });
     }),
     startProcess: vi.fn().mockResolvedValue({
@@ -134,9 +244,10 @@ function fakeSandbox(options?: {
         .fn()
         .mockResolvedValue({ exitCode: options?.exitCode ?? 0 }),
     }),
-    createBackup: vi
-      .fn()
-      .mockResolvedValue({ id: 'backup-1', dir: '/workspace' }),
+    createBackup: vi.fn().mockImplementation((backup: { dir: string }) => {
+      backupCount += 1;
+      return Promise.resolve({ id: `backup-${backupCount}`, dir: backup.dir });
+    }),
     listFiles: vi.fn().mockResolvedValue({
       files: [
         {
