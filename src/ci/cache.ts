@@ -12,6 +12,7 @@ import {
 import {
   isWorkspaceOutputPath,
   normalizeOutputPath,
+  type OutputHandle,
   type OutputKey,
 } from './output';
 
@@ -22,6 +23,7 @@ const BACKUP_ID =
 const cachePointerSchema = z.object({
   backupId: z.string().regex(BACKUP_ID),
   dir: z.string().refine(isWorkspaceOutputPath),
+  localBucket: z.boolean().optional(),
   producedBySha: z.string().min(1),
   createdAt: z.string().min(1),
 });
@@ -44,9 +46,12 @@ export type CacheKeyInput = {
 };
 
 export type OutputCacheKeyInput = {
-  // Provider, repository, and ref security boundary for this output.
-  scope: string;
+  // Provider and repository namespace. Outputs may be shared across refs.
+  repository: string;
   label: string;
+  command: string;
+  cwd?: string;
+  envNames: string[];
   path: string;
   key: OutputKey;
   // Required only for a file-derived key. Entries may include unrelated files.
@@ -73,6 +78,21 @@ export type SnapshotCacheInput = {
 
 export type PublishSnapshotCacheInput = SnapshotCacheInput & {
   snapshot: DirectoryBackup;
+  producedBySha: string;
+};
+
+export type OutputCacheLookup =
+  | { status: 'hit'; output: OutputHandle }
+  | { status: 'miss' };
+
+export type OutputCacheInput = {
+  key: string;
+  label: string;
+  path: string;
+};
+
+export type PublishOutputCacheInput = Omit<OutputCacheInput, 'path'> & {
+  output: OutputHandle;
   producedBySha: string;
 };
 
@@ -114,17 +134,24 @@ export async function resolveCacheKey(input: CacheKeyInput): Promise<string> {
 }
 
 /**
- * Resolves the deterministic address for one declared output. Unlike the
- * legacy workspace cache, command details are deliberately excluded: callers
- * own invalidation through the explicit value or file key.
+ * Resolves the deterministic address for one declared output from its
+ * repository, stable execution parameters, and explicit value or file key.
+ * Environment values are excluded so rotating credentials do not cause misses.
  */
 export async function resolveOutputCacheKey(
   input: OutputCacheKeyInput
 ): Promise<string> {
-  if (!input.scope) {
-    throw new Error(`output cache(${input.label}): scope must not be empty`);
+  if (!input.repository) {
+    throw new Error(
+      `output cache(${input.label}): repository must not be empty`
+    );
   }
   const outputPath = normalizeOutputPath(input.path);
+  const execution = {
+    command: input.command,
+    cwd: normalizeCacheCwd(input.label, input.cwd),
+    envNames: [...new Set(input.envNames)].sort(),
+  };
   const material =
     'value' in input.key
       ? { kind: 'value' as const, value: input.key.value }
@@ -134,9 +161,10 @@ export async function resolveOutputCacheKey(
         };
   return sha256Hex(
     JSON.stringify({
-      version: 1,
-      scope: input.scope,
+      version: 2,
+      repository: input.repository,
       label: input.label,
+      execution,
       outputPath,
       material,
     })
@@ -148,13 +176,10 @@ function resolveOutputFiles(
   files: string[],
   blobs: SourceControlTreeBlob[] | undefined
 ): Array<{ path: string; hash: string }> {
-  if (files.length === 0) {
-    throw new Error(`output cache(${label}): files must not be empty`);
-  }
+  const paths = normalizeOutputFilePaths(label, files);
   if (!blobs) {
     throw new Error(`output cache(${label}): artifact blob hashes unavailable`);
   }
-  const paths = [...new Set(files.map((file) => normalizeRepoFile(file)))];
   const hashes = new Map(blobs.map((blob) => [blob.path, blob.sha]));
   const missing = paths.filter((path) => !hashes.has(path));
   if (missing.length > 0) {
@@ -165,6 +190,30 @@ function resolveOutputFiles(
   return paths
     .sort()
     .map((path) => ({ path, hash: hashes.get(path) as string }));
+}
+
+function normalizeCacheCwd(label: string, cwd: string | undefined): string {
+  if (!cwd) {
+    return '.';
+  }
+  if (cwd.includes('\0') || posix.isAbsolute(cwd)) {
+    throw new Error(`output cache(${label}): cwd must be workspace-relative`);
+  }
+  const normalized = posix.normalize(cwd).replace(/\/+$/, '') || '.';
+  if (normalized === '..' || normalized.startsWith('../')) {
+    throw new Error(`output cache(${label}): cwd must be inside /workspace`);
+  }
+  return normalized;
+}
+
+export function normalizeOutputFilePaths(
+  label: string,
+  files: string[]
+): string[] {
+  if (files.length === 0) {
+    throw new Error(`output cache(${label}): files must not be empty`);
+  }
+  return [...new Set(files.map((file) => normalizeRepoFile(file)))];
 }
 
 function normalizeRepoFile(path: string): string {
@@ -220,6 +269,79 @@ async function writeCachePointer(
     `${CACHE_PREFIX}/${key}.json`,
     JSON.stringify(pointer)
   );
+}
+
+/** Finds a reusable handle for one declared output. */
+export async function lookupOutputCache(
+  env: Bindings,
+  input: OutputCacheInput
+): Promise<OutputCacheLookup> {
+  const expectedPath = normalizeOutputPath(input.path);
+  const pointer = await readCachePointer(env, input.key);
+  if (!pointer || pointer.dir !== expectedPath) {
+    console.log('[output-cache] decision', {
+      label: input.label,
+      cacheKey: input.key,
+      result: 'MISS',
+      reason: pointer ? 'path-mismatch' : 'pointer-missing',
+    });
+    return { status: 'miss' };
+  }
+  const metadata = await readBackupMetadata(env, pointer.backupId);
+  if (!metadata) {
+    console.log('[output-cache] decision', {
+      label: input.label,
+      cacheKey: input.key,
+      result: 'MISS',
+      reason: 'backup-unusable',
+    });
+    return { status: 'miss' };
+  }
+  console.log('[output-cache] decision', {
+    label: input.label,
+    cacheKey: input.key,
+    result: 'HIT',
+    backupId: pointer.backupId,
+  });
+  return {
+    status: 'hit',
+    output: {
+      id: pointer.backupId,
+      path: pointer.dir,
+      ...(pointer.localBucket === undefined
+        ? {}
+        : { localBucket: pointer.localBucket }),
+    },
+  };
+}
+
+/** Publishes a generated output handle for reuse by later workflow instances. */
+export async function publishOutputCache(
+  env: Bindings,
+  input: PublishOutputCacheInput
+): Promise<void> {
+  const { id, path, localBucket } = input.output;
+  if (!isWorkspaceOutputPath(path)) {
+    throw new Error(`${input.label} produced an output outside /workspace`);
+  }
+  const metadata = await readBackupMetadata(env, id);
+  if (!metadata) {
+    throw new Error(`${input.label} produced an unreadable cached output`);
+  }
+  await writeCachePointer(env, input.key, {
+    backupId: id,
+    dir: path,
+    ...(localBucket === undefined ? {} : { localBucket }),
+    producedBySha: input.producedBySha,
+    createdAt: metadata.createdAt,
+  });
+  console.log('[output-cache] pointer written', {
+    label: input.label,
+    cacheKey: input.key,
+    backupId: id,
+    path,
+    producedBySha: input.producedBySha,
+  });
 }
 
 /**

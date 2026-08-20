@@ -12,6 +12,10 @@ _Avoid_: Cache declaration, snapshot configuration
 A durable reference to one declared output that can be passed between runners.
 _Avoid_: Workspace snapshot, cache pointer, artifact
 
+**Output Key**:
+A caller-declared identity for the content of an output, reusable across repository refs when its value and the runner's stable execution parameters are unchanged.
+_Avoid_: Branch cache key, snapshot fingerprint
+
 **Input**:
 An output handle consumed by a runner as part of its initial filesystem state.
 _Avoid_: Inherited snapshot, lineage

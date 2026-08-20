@@ -8,9 +8,13 @@ import type {
   SourceControlProviderDefinition,
 } from '../pipeline';
 import {
+  lookupOutputCache,
   lookupSnapshotCache,
+  normalizeOutputFilePaths,
+  publishOutputCache,
   publishSnapshotCache,
   resolveCacheKey,
+  resolveOutputCacheKey,
 } from './cache';
 import type { Bindings } from '../env';
 import { SandboxRunner } from './runners/sandbox';
@@ -21,16 +25,32 @@ import type {
 } from '../source-control';
 import type { SourceControlAdapter } from '../source-control-adapter';
 import {
+  withOutputStepNotification,
   withStepNotification,
+  type CompletedOutputStepExecution,
   type CompletedStepExecution,
+  type OutputStepExecution,
+  type OutputStepResult,
   type StepExecution,
 } from './step-notification';
+import type { OutputDeclaration, OutputHandle, OutputKey } from './output';
 
-const DEFAULT_SNAPSHOT_TTL_SECONDS = 30 * 24 * 60 * 60;
+const DEFAULT_BACKUP_TTL_SECONDS = 30 * 24 * 60 * 60;
 const cloudflareCredentialsSchema = z.union([
   z.literal(true),
   z.object({ accountId: z.string().min(1) }),
 ]);
+
+export type OutputRunStepInput = Omit<
+  CiRunStepInput,
+  'cachePaths' | 'snapshot' | 'snapshotTtlSeconds'
+> & {
+  inputs?: OutputHandle[];
+  outputs: OutputDeclaration[];
+  outputTtlSeconds?: number;
+};
+
+export type OutputRunStepResult = OutputStepResult;
 
 type PreparedStep = {
   // The commit identity ({ owner, repo, sha, providerData }) passed to provider
@@ -44,13 +64,49 @@ type PreparedStep = {
 };
 
 /**
- * Runs one CI runner inside the current Workflow version.
- * A valid cache entry skips the command and returns its Snapshot as a success.
- * Otherwise, it resolves checkout data and requested secrets, runs the command
- * in Sandbox, and reports the result.
- * Running inside the versioned Workflow means only its configured pipeline can
- * request Worker secrets.
+ * Runs one explicit-output step. Every valid output cache entry skips the
+ * command; otherwise all declared outputs are regenerated and published.
  */
+export async function runOutputStep<
+  TProvider extends SourceControlProviderDefinition,
+>(
+  env: Bindings,
+  sourceControl: SourceControlAdapter<TProvider>,
+  input: OutputRunStepInput
+): Promise<OutputRunStepResult> {
+  sourceControl.assertSource({
+    provider: input.provider,
+    owner: input.source.owner,
+    repo: input.source.repo,
+  });
+  const sourceControlProvider = sourceControl.create(env);
+  const prepared = await prepareStep(env, sourceControlProvider, input);
+  const outputKeys = await resolveStepOutputKeys(
+    sourceControlProvider,
+    prepared.source,
+    input,
+    Object.keys(prepared.extraEnv)
+  );
+  const handle = await sourceControlProvider.startStepNotification({
+    source: prepared.source,
+    instanceId: input.instanceId,
+    label: input.label,
+    command: input.command,
+  });
+
+  return withOutputStepNotification(
+    {
+      handle,
+      label: input.label,
+      command: input.command,
+      sensitiveValues: Object.values(prepared.extraEnv),
+    },
+    () => executeOutputStep(env, input, prepared, outputKeys),
+    (execution) => finalizeOutputStep(env, input, outputKeys, execution)
+  );
+}
+
+/** Runs one legacy snapshot-based CI step. */
 export async function runCiStep<
   TProvider extends SourceControlProviderDefinition,
 >(
@@ -141,6 +197,132 @@ async function prepareStep(
   return { source, checkout, cacheKey, extraEnv };
 }
 
+/** Executes an explicit-output step or skips it when every output is reusable. */
+async function executeOutputStep(
+  env: Bindings,
+  input: OutputRunStepInput,
+  prepared: PreparedStep,
+  outputKeys: string[]
+): Promise<OutputStepExecution> {
+  const cached = await Promise.all(
+    input.outputs.map((output, index) =>
+      lookupOutputCache(env, {
+        key: outputKeys[index]!,
+        label: input.label,
+        path: output.path,
+      })
+    )
+  );
+  const hits = cached.filter((entry) => entry.status === 'hit');
+  if (cached.length > 0 && hits.length === cached.length) {
+    const outputs = hits.map((entry) => entry.output);
+    const message = `cache hit: reusing ${outputs.length} output${outputs.length === 1 ? '' : 's'}`;
+    return {
+      exitCode: 0,
+      logs: { stdout: message, stderr: '' },
+      preview: { stdout: message, stderr: '' },
+      outputs,
+      skipped: true,
+      cacheHit: true,
+    };
+  }
+
+  const runner = new SandboxRunner(env);
+  const result = await runner.run({
+    label: input.label,
+    command: input.command,
+    cwd: input.cwd,
+    timeoutMs: input.commandTimeoutMs,
+    source: prepared.checkout,
+    ttlSeconds: input.outputTtlSeconds ?? DEFAULT_BACKUP_TTL_SECONDS,
+    extraEnv: prepared.extraEnv,
+    inputs: input.inputs,
+    outputPaths: input.outputs.map((output) => output.path),
+  });
+  return {
+    exitCode: result.exitCode,
+    logs: result.logs,
+    preview: result.preview,
+    outputs: result.outputs,
+    skipped: false,
+    cacheHit: false,
+  };
+}
+
+/** Publishes every output generated by an executed step. */
+async function finalizeOutputStep(
+  env: Bindings,
+  input: OutputRunStepInput,
+  outputKeys: string[],
+  execution: CompletedOutputStepExecution
+): Promise<CompletedOutputStepExecution> {
+  if (execution.skipped) {
+    return execution;
+  }
+  if (execution.outputs.length !== input.outputs.length) {
+    throw new Error(
+      `${input.label} produced ${execution.outputs.length} outputs; expected ${input.outputs.length}`
+    );
+  }
+  await Promise.all(
+    execution.outputs.map((output, index) =>
+      publishOutputCache(env, {
+        key: outputKeys[index]!,
+        label: input.label,
+        output,
+        producedBySha: input.source.sha,
+      })
+    )
+  );
+  return execution;
+}
+
+/** Resolves ordered output keys, fetching exact Artifacts blob hashes once. */
+async function resolveStepOutputKeys(
+  sourceControlProvider: SourceControlProvider,
+  source: SourceControlSource,
+  input: OutputRunStepInput,
+  envNames: string[]
+): Promise<string[]> {
+  const files = [
+    ...new Set(
+      input.outputs.flatMap((output) =>
+        isFileOutputKey(output.key)
+          ? normalizeOutputFilePaths(input.label, output.key.files)
+          : []
+      )
+    ),
+  ];
+  const blobs =
+    files.length === 0
+      ? undefined
+      : await sourceControlProvider.listTreeBlobs(source, files);
+  if (files.length > 0 && blobs === null) {
+    throw new Error(
+      `output cache(${input.label}): artifact blob hashes unavailable`
+    );
+  }
+  const repository = `${input.provider}:${input.source.owner}/${input.source.repo}`;
+  return Promise.all(
+    input.outputs.map((output) =>
+      resolveOutputCacheKey({
+        repository,
+        label: input.label,
+        command: input.command,
+        cwd: input.cwd,
+        envNames,
+        path: output.path,
+        key: output.key,
+        blobs: blobs ?? undefined,
+      })
+    )
+  );
+}
+
+function isFileOutputKey(key: OutputKey): key is { files: string[] } {
+  return 'files' in key;
+}
+
 /**
  * Runs the command in a fresh Sandbox, or short-circuits on a cache hit.
  * On a hit it returns the cached snapshot with synthetic logs and no command
@@ -159,7 +341,7 @@ async function executeStep(
     cwd: input.cwd,
     timeoutMs: input.commandTimeoutMs,
     source: prepared.checkout,
-    ttlSeconds: input.snapshotTtlSeconds ?? DEFAULT_SNAPSHOT_TTL_SECONDS,
+    ttlSeconds: input.snapshotTtlSeconds ?? DEFAULT_BACKUP_TTL_SECONDS,
     extraEnv: prepared.extraEnv,
   };
 

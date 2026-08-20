@@ -3,11 +3,14 @@ import { fromPartial } from '@total-typescript/shoehorn';
 import type { Bindings } from '../env';
 import { matchSourceControlTreeBlobs } from '../source-control';
 import {
+  lookupOutputCache,
   lookupSnapshotCache,
+  publishOutputCache,
   publishSnapshotCache,
   resolveCacheKey,
   resolveOutputCacheKey,
   type CacheKeyInput,
+  type OutputCacheKeyInput,
 } from './cache';
 
 describe('resolveCacheKey', () => {
@@ -37,11 +40,13 @@ describe('resolveCacheKey', () => {
 
 describe('resolveOutputCacheKey', () => {
   const output = {
-    scope: 'cloudflare-artifacts:cloudflare/example:refs/heads/main',
+    repository: 'cloudflare-artifacts:cloudflare/example',
     label: 'install',
+    command: 'npm ci',
+    envNames: ['TOKEN'],
     path: 'node_modules',
     key: { value: 'lock-v1' },
-  } as const;
+  } satisfies OutputCacheKeyInput;
 
   it('is stable for equivalent output paths', async () => {
     await expect(
@@ -50,17 +55,43 @@ describe('resolveOutputCacheKey', () => {
   });
 
   it.each([
-    [
-      'scope',
-      { scope: 'cloudflare-artifacts:cloudflare/example:refs/heads/dev' },
-    ],
+    ['repository', { repository: 'cloudflare-artifacts:cloudflare/other' }],
     ['label', { label: 'install-production' }],
+    ['command', { command: 'npm ci --omit=dev' }],
+    ['cwd', { cwd: 'packages/app' }],
+    ['environment variable names', { envNames: ['TOKEN', 'NODE_ENV'] }],
     ['path', { path: 'vendor' }],
     ['value', { key: { value: 'lock-v2' } }],
   ])('changes when %s changes', async (_field, change) => {
     expect(await resolveOutputCacheKey({ ...output, ...change })).not.toBe(
       await resolveOutputCacheKey(output)
     );
+  });
+
+  it('is stable for equivalent working directories', async () => {
+    const first = await resolveOutputCacheKey({
+      ...output,
+      cwd: './packages/app/',
+    });
+    const second = await resolveOutputCacheKey({
+      ...output,
+      cwd: 'packages/app',
+    });
+
+    expect(first).toBe(second);
+  });
+
+  it('is independent of environment variable name order and duplicates', async () => {
+    const first = await resolveOutputCacheKey({
+      ...output,
+      envNames: ['NODE_ENV', 'TOKEN', 'TOKEN'],
+    });
+    const second = await resolveOutputCacheKey({
+      ...output,
+      envNames: ['TOKEN', 'NODE_ENV'],
+    });
+
+    expect(first).toBe(second);
   });
 
   it('uses exact artifact blob hashes independent of input order', async () => {
@@ -128,6 +159,79 @@ describe('resolveOutputCacheKey', () => {
       ).rejects.toThrow('repository-relative');
     }
   );
+});
+
+describe('output cache handles', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-31T00:00:00.000Z'));
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it('returns a reusable nested output handle', async () => {
+    const bucket = fakeBucket({
+      pointer: {
+        ...cachePointer,
+        dir: '/workspace/node_modules',
+        localBucket: true,
+      },
+    });
+
+    await expect(
+      lookupOutputCache(bindings(bucket), {
+        key: 'output-key',
+        label: 'install',
+        path: 'node_modules',
+      })
+    ).resolves.toEqual({
+      status: 'hit',
+      output: {
+        id: backupId,
+        path: '/workspace/node_modules',
+        localBucket: true,
+      },
+    });
+  });
+
+  it('misses when a pointer targets a different output path', async () => {
+    const bucket = fakeBucket({ pointer: cachePointer });
+
+    await expect(
+      lookupOutputCache(bindings(bucket), {
+        key: 'output-key',
+        label: 'install',
+        path: 'node_modules',
+      })
+    ).resolves.toEqual({ status: 'miss' });
+    expect(bucket.head).not.toHaveBeenCalled();
+  });
+
+  it('publishes an output handle for another workflow instance', async () => {
+    const bucket = fakeBucket();
+
+    await publishOutputCache(bindings(bucket), {
+      key: 'output-key',
+      label: 'install',
+      output: {
+        id: backupId,
+        path: '/workspace/node_modules',
+        localBucket: true,
+      },
+      producedBySha: 'commit-1',
+    });
+
+    expect(bucket.put).toHaveBeenCalledWith(
+      'cache/output-key.json',
+      JSON.stringify({
+        backupId,
+        dir: '/workspace/node_modules',
+        localBucket: true,
+        producedBySha: 'commit-1',
+        createdAt: '2026-07-30T00:00:00.000Z',
+      })
+    );
+  });
 });
 
 describe('matchSourceControlTreeBlobs', () => {

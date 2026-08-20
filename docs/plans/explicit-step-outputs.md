@@ -2,7 +2,7 @@
 
 ## Status
 
-Active. Phases 1 and 2 are complete; public workflow behavior has not changed yet.
+Active. Phases 1–3 are complete; public workflow behavior has not changed yet.
 
 ## Goal
 
@@ -129,15 +129,17 @@ Inputs retain their destination path. Restoring inputs in array order defines co
 - `{ value: string }` uses caller-controlled key material.
 - `{ files: string[] }` derives key material from immutable Artifacts blob hashes at the workflow event's commit.
 
-Recommended resolved cache address inputs:
+Resolved cache address inputs:
 
 - source-control provider and repository
-- ref security scope
 - runner name
+- command
+- normalized cwd
+- sorted environment variable names, but not their values
 - normalized output path
 - explicit key material
 
-Command, cwd, and environment are not implicitly included. The declared key controls invalidation; callers should add an explicit version when implementation changes need to invalidate an output.
+Stable execution parameters prevent stale reuse when a step definition changes. Environment values are excluded because short-lived credentials rotate between runs; values that semantically affect output content must be represented by the explicit key.
 
 ### File keys
 
@@ -150,9 +152,9 @@ Recommended behavior:
 - File order does not affect the resolved key.
 - The fingerprint includes both each path and its blob hash.
 
-### Security scope
+### Repository scope
 
-Retain ref scoping by default so an untrusted branch cannot publish an output later consumed by the default branch. Cross-ref sharing should require an explicit future option rather than weakening the current boundary implicitly.
+Outputs are shared across refs in the same repository. If two branches resolve the same explicit key and stable execution fingerprint, they reuse the same output. Pipeline authors are responsible for declaring every source file or value that can affect an output.
 
 ## Result and notification semantics
 
@@ -233,7 +235,7 @@ Tests:
 
 Review scope: primarily `src/ci/runners/`.
 
-### Phase 3: Multi-output cache orchestration
+### Phase 3: Multi-output cache orchestration — complete
 
 Add the new execution path internally without changing `CIWorkflow`'s authoring API yet.
 
@@ -294,7 +296,7 @@ Review scope: downstream migrations and dead-code removal, separate from the eng
 
 1. Remove implicit source checkout entirely; steps see only declared inputs.
 2. On any output cache miss, run the command and regenerate all outputs.
-3. Namespace keys by repository, ref, runner name, output path, and explicit key material.
+3. Share outputs across repository refs, and fingerprint runner name, command, cwd, environment variable names, output path, and explicit key material.
 4. Treat `files` as exact paths and fail when paths or blob hashes are unavailable.
 5. Expose `skipped` on the public result.
 6. Rename retention configuration to `outputRetentionSeconds`.
