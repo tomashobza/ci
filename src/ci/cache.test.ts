@@ -6,6 +6,7 @@ import {
   lookupSnapshotCache,
   publishSnapshotCache,
   resolveCacheKey,
+  resolveOutputCacheKey,
   type CacheKeyInput,
 } from './cache';
 
@@ -32,6 +33,101 @@ describe('resolveCacheKey', () => {
 
     expect(first).toBe(second);
   });
+});
+
+describe('resolveOutputCacheKey', () => {
+  const output = {
+    scope: 'cloudflare-artifacts:cloudflare/example:refs/heads/main',
+    label: 'install',
+    path: 'node_modules',
+    key: { value: 'lock-v1' },
+  } as const;
+
+  it('is stable for equivalent output paths', async () => {
+    await expect(
+      resolveOutputCacheKey({ ...output, path: './node_modules/' })
+    ).resolves.toBe(await resolveOutputCacheKey(output));
+  });
+
+  it.each([
+    [
+      'scope',
+      { scope: 'cloudflare-artifacts:cloudflare/example:refs/heads/dev' },
+    ],
+    ['label', { label: 'install-production' }],
+    ['path', { path: 'vendor' }],
+    ['value', { key: { value: 'lock-v2' } }],
+  ])('changes when %s changes', async (_field, change) => {
+    expect(await resolveOutputCacheKey({ ...output, ...change })).not.toBe(
+      await resolveOutputCacheKey(output)
+    );
+  });
+
+  it('uses exact artifact blob hashes independent of input order', async () => {
+    const first = await resolveOutputCacheKey({
+      ...output,
+      key: { files: ['package-lock.json', './package.json'] },
+      blobs: [
+        { path: 'unrelated.txt', sha: 'ignored' },
+        { path: 'package.json', sha: 'package-hash' },
+        { path: 'package-lock.json', sha: 'lock-hash' },
+      ],
+    });
+    const second = await resolveOutputCacheKey({
+      ...output,
+      key: { files: ['package.json', 'package-lock.json'] },
+      blobs: [
+        { path: 'package-lock.json', sha: 'lock-hash' },
+        { path: 'package.json', sha: 'package-hash' },
+      ],
+    });
+
+    expect(first).toBe(second);
+  });
+
+  it('includes file paths as well as hashes', async () => {
+    const packageKey = await resolveOutputCacheKey({
+      ...output,
+      key: { files: ['package.json'] },
+      blobs: [{ path: 'package.json', sha: 'same-hash' }],
+    });
+    const lockKey = await resolveOutputCacheKey({
+      ...output,
+      key: { files: ['package-lock.json'] },
+      blobs: [{ path: 'package-lock.json', sha: 'same-hash' }],
+    });
+
+    expect(packageKey).not.toBe(lockKey);
+  });
+
+  it('rejects empty, missing, and unavailable file hashes', async () => {
+    await expect(
+      resolveOutputCacheKey({ ...output, key: { files: [] }, blobs: [] })
+    ).rejects.toThrow('files must not be empty');
+    await expect(
+      resolveOutputCacheKey({ ...output, key: { files: ['missing'] } })
+    ).rejects.toThrow('artifact blob hashes unavailable');
+    await expect(
+      resolveOutputCacheKey({
+        ...output,
+        key: { files: ['missing'] },
+        blobs: [],
+      })
+    ).rejects.toThrow('files not found: missing');
+  });
+
+  it.each(['', '/package.json', '../package.json', 'bad\0path'])(
+    'rejects unsafe repository file %j',
+    async (file) => {
+      await expect(
+        resolveOutputCacheKey({
+          ...output,
+          key: { files: [file] },
+          blobs: [],
+        })
+      ).rejects.toThrow('repository-relative');
+    }
+  );
 });
 
 describe('matchSourceControlTreeBlobs', () => {
@@ -100,21 +196,27 @@ describe('snapshot cache', () => {
     expect(bucket.head).not.toHaveBeenCalled();
   });
 
-  it('returns a snapshot when the pointer and backup are usable', async () => {
-    const bucket = fakeBucket({ pointer: cachePointer });
+  it.each(['/workspace', '/workspace/node_modules'])(
+    'returns a snapshot for a usable backup at %s',
+    async (dir) => {
+      const bucket = fakeBucket({ pointer: { ...cachePointer, dir } });
 
-    await expect(
-      lookupSnapshotCache(bindings(bucket), { key: 'key-1', label: 'build' })
-    ).resolves.toEqual({
-      status: 'hit',
-      snapshot: { id: backupId, dir: '/workspace' },
-      cachePointer: {
-        key: 'key-1',
-        createdAt: '2026-07-30T00:00:00.000Z',
-        sizeBytes: 123,
-      },
-    });
-  });
+      await expect(
+        lookupSnapshotCache(bindings(bucket), {
+          key: 'key-1',
+          label: 'build',
+        })
+      ).resolves.toEqual({
+        status: 'hit',
+        snapshot: { id: backupId, dir },
+        cachePointer: {
+          key: 'key-1',
+          createdAt: '2026-07-30T00:00:00.000Z',
+          sizeBytes: 123,
+        },
+      });
+    }
+  );
 
   it('misses when the pointed-to backup is expired', async () => {
     const bucket = fakeBucket({
@@ -190,6 +292,22 @@ describe('snapshot cache', () => {
         producedBySha: 'commit-1',
         createdAt: '2026-07-30T00:00:00.000Z',
       })
+    );
+  });
+
+  it('publishes a nested workspace output', async () => {
+    const bucket = fakeBucket();
+
+    await publishSnapshotCache(bindings(bucket), {
+      key: 'key-1',
+      label: 'install',
+      snapshot: { id: backupId, dir: '/workspace/node_modules' },
+      producedBySha: 'commit-1',
+    });
+
+    expect(bucket.put).toHaveBeenCalledWith(
+      'cache/key-1.json',
+      expect.stringContaining('"dir":"/workspace/node_modules"')
     );
   });
 

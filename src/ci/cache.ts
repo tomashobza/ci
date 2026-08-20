@@ -3,11 +3,17 @@
 
 import { z } from 'zod';
 import type { Bindings } from '../env';
+import { posix } from 'node:path';
 import type { CacheSnapshotPointer, DirectoryBackup } from '../pipeline';
 import {
   matchSourceControlTreeBlobs,
   type SourceControlTreeBlob,
 } from '../source-control';
+import {
+  isWorkspaceOutputPath,
+  normalizeOutputPath,
+  type OutputKey,
+} from './output';
 
 // Pointer to a previously captured snapshot, stored in BACKUP_BUCKET under
 // `cache/<key>.json`. Reused when the cache key's inputs are unchanged.
@@ -15,7 +21,7 @@ const BACKUP_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cachePointerSchema = z.object({
   backupId: z.string().regex(BACKUP_ID),
-  dir: z.literal('/workspace'),
+  dir: z.string().refine(isWorkspaceOutputPath),
   producedBySha: z.string().min(1),
   createdAt: z.string().min(1),
 });
@@ -35,6 +41,16 @@ export type CacheKeyInput = {
   env?: Record<string, string>;
   paths: string[];
   blobs: SourceControlTreeBlob[];
+};
+
+export type OutputCacheKeyInput = {
+  // Provider, repository, and ref security boundary for this output.
+  scope: string;
+  label: string;
+  path: string;
+  key: OutputKey;
+  // Required only for a file-derived key. Entries may include unrelated files.
+  blobs?: SourceControlTreeBlob[];
 };
 
 // A cache hit yields two distinct things: `snapshot`, the handle to the actual
@@ -95,6 +111,75 @@ export async function resolveCacheKey(input: CacheKeyInput): Promise<string> {
   return sha256Hex(
     `${input.repo}\n${input.label}\n${execution}\n${fingerprint}`
   );
+}
+
+/**
+ * Resolves the deterministic address for one declared output. Unlike the
+ * legacy workspace cache, command details are deliberately excluded: callers
+ * own invalidation through the explicit value or file key.
+ */
+export async function resolveOutputCacheKey(
+  input: OutputCacheKeyInput
+): Promise<string> {
+  if (!input.scope) {
+    throw new Error(`output cache(${input.label}): scope must not be empty`);
+  }
+  const outputPath = normalizeOutputPath(input.path);
+  const material =
+    'value' in input.key
+      ? { kind: 'value' as const, value: input.key.value }
+      : {
+          kind: 'files' as const,
+          files: resolveOutputFiles(input.label, input.key.files, input.blobs),
+        };
+  return sha256Hex(
+    JSON.stringify({
+      version: 1,
+      scope: input.scope,
+      label: input.label,
+      outputPath,
+      material,
+    })
+  );
+}
+
+function resolveOutputFiles(
+  label: string,
+  files: string[],
+  blobs: SourceControlTreeBlob[] | undefined
+): Array<{ path: string; hash: string }> {
+  if (files.length === 0) {
+    throw new Error(`output cache(${label}): files must not be empty`);
+  }
+  if (!blobs) {
+    throw new Error(`output cache(${label}): artifact blob hashes unavailable`);
+  }
+  const paths = [...new Set(files.map((file) => normalizeRepoFile(file)))];
+  const hashes = new Map(blobs.map((blob) => [blob.path, blob.sha]));
+  const missing = paths.filter((path) => !hashes.has(path));
+  if (missing.length > 0) {
+    throw new Error(
+      `output cache(${label}): files not found: ${missing.join(', ')}`
+    );
+  }
+  return paths
+    .sort()
+    .map((path) => ({ path, hash: hashes.get(path) as string }));
+}
+
+function normalizeRepoFile(path: string): string {
+  if (!path || path.includes('\0') || posix.isAbsolute(path)) {
+    throw new Error(`output cache file must be repository-relative: ${path}`);
+  }
+  const normalized = posix.normalize(path);
+  if (
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('../')
+  ) {
+    throw new Error(`output cache file must be repository-relative: ${path}`);
+  }
+  return normalized;
 }
 
 async function readCachePointer(
@@ -191,7 +276,7 @@ export async function publishSnapshotCache(
   input: PublishSnapshotCacheInput
 ): Promise<CacheSnapshotPointer> {
   const { id, dir } = input.snapshot;
-  if (dir !== '/workspace') {
+  if (!isWorkspaceOutputPath(dir)) {
     throw new Error(`${input.label} produced a backup outside /workspace`);
   }
   const metadata = await readBackupMetadata(env, id);
