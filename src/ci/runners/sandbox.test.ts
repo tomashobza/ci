@@ -51,12 +51,13 @@ describe('SandboxRunner', () => {
     );
   });
 
-  it('restores explicit inputs in declaration order before the command', async () => {
+  it('starts empty and restores explicit inputs in declaration order', async () => {
     const sandbox = fakeSandbox();
     mocks.getSandbox.mockReturnValue(sandbox);
+    const { source: _legacySource, ...explicitInput } = input;
 
     await runner().run({
-      ...input,
+      ...explicitInput,
       inputs: [
         { id: 'source', path: '/workspace' },
         {
@@ -67,6 +68,10 @@ describe('SandboxRunner', () => {
       ],
     });
 
+    expect(sandbox.exec).toHaveBeenNthCalledWith(1, 'mkdir -p /workspace', {
+      cwd: '/',
+      timeout: 30_000,
+    });
     expect(sandbox.restoreBackup).toHaveBeenNthCalledWith(1, {
       id: 'source',
       dir: '/workspace',

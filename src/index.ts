@@ -10,5 +10,9 @@ export type {
   CiWorkflowPayload,
   CloudflareArtifacts,
   CloudflareArtifactsPushEvent,
+  OutputDeclaration,
+  OutputHandle,
+  OutputKey,
   RunnerConfig,
+  RunnerOptions,
 } from './pipeline';

@@ -2,7 +2,7 @@
 
 ## Status
 
-Active. Phases 1–3 are complete; public workflow behavior has not changed yet.
+Active. Phases 1–4 are complete; explicit inputs and outputs are now the public workflow model.
 
 ## Goal
 
@@ -261,7 +261,7 @@ Tests:
 
 Review scope: capabilities, cache orchestration, notifications, and focused tests.
 
-### Phase 4: Public API cutover
+### Phase 4: Public API cutover — complete
 
 Switch workflows to the explicit contract.
 

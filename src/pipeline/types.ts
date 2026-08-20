@@ -3,6 +3,10 @@
 
 // Shared contract between the static CI workflow and its sandbox runner.
 
+import type { OutputDeclaration, OutputHandle, OutputKey } from '../ci/output';
+
+export type { OutputDeclaration, OutputHandle, OutputKey };
+
 export type SourceControlProviderDefinition<
   TId extends string = string,
   TEvent extends { type: string } = { type: string },
@@ -103,8 +107,8 @@ export type RunnerConfig = StepConfig & {
   // Maximum command execution time in milliseconds. Defaults to ten seconds
   // less than the durable Workflow step timeout.
   commandTimeoutMs?: number;
-  // How long the workspace Snapshot remains restorable, in seconds.
-  snapshotRetentionSeconds?: number;
+  // How long generated outputs remain restorable, in seconds.
+  outputRetentionSeconds?: number;
 };
 
 export type CiRunStepInput = {
@@ -156,9 +160,10 @@ export type RunnerOptions = {
   command: string;
   cwd?: string;
   env?: Record<string, string>;
-  // TODO: Add `outputs` so cache hits restore only declared paths (for example,
-  // node_modules/) onto a fresh checkout instead of reusing a full workspace.
-  cache?: { inputs: string[] };
+  // Restored sequentially before the command. Later inputs overlay earlier ones.
+  inputs?: OutputHandle[];
+  // Directories captured after success. A step with no outputs always executes.
+  outputs?: OutputDeclaration[];
   config?: RunnerConfig;
   cloudflareCredentials?: boolean | { accountId: string };
   // Inject provider-specific source-control credentials into the command env.
@@ -185,18 +190,16 @@ export type CiRunnerLogs = {
   stderr: string | ReadableStream<Uint8Array>;
 };
 
-export type CiRunnerResult = CiRunStepOutput & {
-  /**
-   * Starts a chained runner. On a cache miss, it restores this runner's
-   * workspace Snapshot before copying the current source.
-   */
-  runner(options: RunnerOptions): Promise<CiRunnerResult>;
+export type CiRunnerResult = {
+  exitCode: number;
+  logs: CiRunnerLogs;
+  // Ordered exactly like the runner's output declarations.
+  outputs: OutputHandle[];
+  // True only when every output was reused and the command did not execute.
+  skipped: boolean;
 };
 
 export type CiContext = {
-  /**
-   * Starts an independent runner with no inherited Snapshot. A cache hit may
-   * supply its workspace and skip the command. Separate calls may run in parallel.
-   */
+  /** Starts a runner in a fresh workspace populated only by its ordered inputs. */
   runner(options: RunnerOptions): Promise<CiRunnerResult>;
 };

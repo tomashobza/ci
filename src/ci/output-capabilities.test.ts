@@ -83,6 +83,7 @@ describe('runOutputStep', () => {
         ],
       })
     );
+    expect(provider.getSourceCheckout).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
     expect(mocks.publishOutputCache).not.toHaveBeenCalled();
     expect(succeed).toHaveBeenCalledWith(
@@ -189,7 +190,6 @@ describe('runOutputStep', () => {
     );
     const second = await runOutputStep(fromPartial<Bindings>({}), adapter, {
       ...oneOutput,
-      cacheScope: 'refs/heads/feature',
       source: {
         ...oneOutput.source,
         ref: 'refs/heads/feature',
@@ -291,7 +291,6 @@ const input = {
     ref: 'refs/heads/main',
     sha: 'abc123',
   },
-  cacheScope: 'refs/heads/main',
   instanceId: 'workflow-1',
   label: 'install',
   command: 'npm ci',

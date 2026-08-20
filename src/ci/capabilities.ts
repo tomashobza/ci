@@ -43,7 +43,7 @@ const cloudflareCredentialsSchema = z.union([
 
 export type OutputRunStepInput = Omit<
   CiRunStepInput,
-  'cachePaths' | 'snapshot' | 'snapshotTtlSeconds'
+  'cachePaths' | 'cacheScope' | 'snapshot' | 'snapshotTtlSeconds'
 > & {
   inputs?: OutputHandle[];
   outputs: OutputDeclaration[];
@@ -52,15 +52,15 @@ export type OutputRunStepInput = Omit<
 
 export type OutputRunStepResult = OutputStepResult;
 
-type PreparedStep = {
-  // The commit identity ({ owner, repo, sha, providerData }) passed to provider
-  // methods (checkout, cache fingerprint, credentials, notifications).
+type PreparedOutputStep = {
   source: SourceControlSource;
-  // The materialization instructions derived from `source` via
-  // getSourceCheckout; consumed by the Sandbox runner to fetch the workspace.
+  extraEnv: Record<string, string>;
+};
+
+type PreparedStep = PreparedOutputStep & {
+  // Temporary checkout instructions used only by the legacy snapshot path.
   checkout: SourceControlCheckout;
   cacheKey?: string;
-  extraEnv: Record<string, string>;
 };
 
 /**
@@ -80,7 +80,7 @@ export async function runOutputStep<
     repo: input.source.repo,
   });
   const sourceControlProvider = sourceControl.create(env);
-  const prepared = await prepareStep(env, sourceControlProvider, input);
+  const prepared = await prepareOutputStep(env, sourceControlProvider, input);
   const outputKeys = await resolveStepOutputKeys(
     sourceControlProvider,
     prepared.source,
@@ -140,27 +140,51 @@ export async function runCiStep<
   );
 }
 
-/**
- * Gathers everything a step needs before running: fetches the checkout and
- * cache key from the provider (network), and builds the command env by merging
- * literal env, Cloudflare/source-control credentials, and named Worker secrets.
- * Throws if a requested secret is missing. Mutates only local state.
- */
+/** Prepares an explicit-output step without materializing source implicitly. */
+async function prepareOutputStep(
+  env: Bindings,
+  sourceControlProvider: SourceControlProvider,
+  input: OutputRunStepInput
+): Promise<PreparedOutputStep> {
+  const source = { ...input.source, providerData: input.providerData };
+  const extraEnv = await resolveStepEnv(
+    env,
+    sourceControlProvider,
+    source,
+    input
+  );
+  return { source, extraEnv };
+}
+
+/** Prepares the temporary legacy snapshot execution path. */
 async function prepareStep(
   env: Bindings,
   sourceControlProvider: SourceControlProvider,
   input: CiRunStepInput
 ): Promise<PreparedStep> {
-  const source = {
-    ...input.source,
-    providerData: input.providerData,
-  };
+  const source = { ...input.source, providerData: input.providerData };
   const checkout = await sourceControlProvider.getSourceCheckout(source);
   const cacheKey = await resolveStepCacheKey(
     sourceControlProvider,
     source,
     input
   );
+  const extraEnv = await resolveStepEnv(
+    env,
+    sourceControlProvider,
+    source,
+    input
+  );
+  return { source, checkout, cacheKey, extraEnv };
+}
+
+/** Builds command environment without exposing values to cache fingerprints. */
+async function resolveStepEnv(
+  env: Bindings,
+  sourceControlProvider: SourceControlProvider,
+  source: SourceControlSource,
+  input: CiRunStepInput | OutputRunStepInput
+): Promise<Record<string, string>> {
   const extraEnv: Record<string, string> = { ...input.env };
   if (
     input.cloudflareCredentials !== undefined &&
@@ -194,14 +218,14 @@ async function prepareStep(
     extraEnv[name] = value;
   }
 
-  return { source, checkout, cacheKey, extraEnv };
+  return extraEnv;
 }
 
 /** Executes an explicit-output step or skips it when every output is reusable. */
 async function executeOutputStep(
   env: Bindings,
   input: OutputRunStepInput,
-  prepared: PreparedStep,
+  prepared: PreparedOutputStep,
   outputKeys: string[]
 ): Promise<OutputStepExecution> {
   const cached = await Promise.all(
@@ -233,7 +257,6 @@ async function executeOutputStep(
     command: input.command,
     cwd: input.cwd,
     timeoutMs: input.commandTimeoutMs,
-    source: prepared.checkout,
     ttlSeconds: input.outputTtlSeconds ?? DEFAULT_BACKUP_TTL_SECONDS,
     extraEnv: prepared.extraEnv,
     inputs: input.inputs,

@@ -36,11 +36,11 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
   constructor(private readonly env: Bindings) {}
 
   /**
-   * Copies source, restores explicit inputs in order, runs the command, and
-   * captures declared output directories after a successful exit. Until the
-   * orchestration cutover, callers without outputPaths retain the legacy
-   * `/workspace` snapshot behavior. Large log streams keep the Sandbox alive
-   * until they are read or cancelled.
+   * Starts from an empty workspace, restores explicit inputs in order, runs the
+   * command, and captures declared output directories after a successful exit.
+   * Temporary legacy callers may still supply source/restore and omit
+   * outputPaths until the cleanup phase. Large log streams keep the Sandbox
+   * alive until they are read or cancelled.
    */
   async run(
     input: RunStepInput & { restore?: DirectoryBackup }
@@ -59,24 +59,26 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
     try {
       if (input.restore) {
         await sandbox.restoreBackup(input.restore);
-        // Overlay (no rm) so cached node_modules survive while tracked source
-        // files are refreshed to this commit. The restored archive may carry a
-        // different commit's source (e.g. a reused install cache), so this is
-        // what keeps it correct. Files deleted since then linger; the next
-        // install/build regenerates derived output.
+      }
+      if (input.source) {
+        // Temporary legacy checkout path. Explicit-output steps start with an
+        // empty workspace and model source as an ordinary input.
         await sandbox.exec(
-          checkoutSourceScript(input.source, WORKSPACE_DIR, true),
+          checkoutSourceScript(
+            input.source,
+            WORKSPACE_DIR,
+            input.restore !== undefined
+          ),
           {
             cwd: '/',
             timeout: SOURCE_TIMEOUT_MS,
             env: checkoutSourceEnv(input.source),
           }
         );
-      } else {
-        await sandbox.exec(checkoutSourceScript(input.source, WORKSPACE_DIR), {
+      } else if (!input.restore) {
+        await sandbox.exec(`mkdir -p ${WORKSPACE_DIR}`, {
           cwd: '/',
-          timeout: SOURCE_TIMEOUT_MS,
-          env: checkoutSourceEnv(input.source),
+          timeout: 30_000,
         });
       }
 

@@ -9,11 +9,9 @@ import {
 import type {
   CiContext,
   CiParams,
-  CiRunStepInput,
   CiRunnerResult,
   CiWorkflowPayload,
   CloudflareArtifacts,
-  DirectoryBackup,
   RunnerOptions,
   SourceControlProviderDefinition,
   StepConfig,
@@ -23,7 +21,7 @@ import {
   type SourceControlAdapter,
 } from '../source-control-adapter';
 import type { Bindings } from '../env';
-import { runCiStep } from '../ci/capabilities';
+import { runOutputStep, type OutputRunStepInput } from '../ci/capabilities';
 import { RunnerGroup } from './runner-group';
 
 const DEFAULT_STEP_TIMEOUT_MS = 12 * 60 * 1000;
@@ -39,19 +37,19 @@ type ResolvedRunnerConfig = {
     timeout: number;
   };
   commandTimeoutMs: number;
-  snapshotTtlSeconds?: number;
+  outputTtlSeconds?: number;
 };
 
 type RunContext = Pick<
-  CiRunStepInput,
-  'provider' | 'providerData' | 'source' | 'cacheScope' | 'instanceId'
+  OutputRunStepInput,
+  'provider' | 'providerData' | 'source' | 'instanceId'
 >;
 
 /**
  * Base class for durable CI pipelines.
- * Each runner is a retried Workflow step. Chained runners restore the previous
- * runner's workspace Snapshot unless they hit a cache. Subclasses implement
- * `pipeline` and may override `getProvider`.
+ * Each runner is a retried Workflow step with explicit ordered inputs and
+ * declared outputs. Subclasses implement `pipeline` and may override
+ * `getProvider`.
  */
 export abstract class CIWorkflow<
   TProvider extends SourceControlProviderDefinition = CloudflareArtifacts,
@@ -129,52 +127,37 @@ export abstract class CIWorkflow<
       provider: p.provider,
       providerData: p.providerData,
       source: { owner: p.owner, repo: p.repo, ref: p.ref, sha: p.sha },
-      cacheScope: p.ref,
       instanceId: event.instanceId,
     };
     const runners = new RunnerGroup();
 
-    // Every result creates a workspace snapshot so chained runners remain
-    // durable across Workflow replay and hibernation. The per-runner storage
-    // cost is accepted to keep the snapshot durable across arbitrarily long
-    // Workflow waits.
-    const invoke = (
-      options: RunnerOptions,
-      inherited: DirectoryBackup | undefined
-    ): Promise<CiRunnerResult> =>
-      runners.run(options, inherited, () => {
+    const invoke = (options: RunnerOptions): Promise<CiRunnerResult> =>
+      runners.run(options, options.inputs ?? [], () => {
         const config = resolveRunnerConfig(options);
         return step
           .do(options.name, config.workflow, (ctx) =>
-            runCiStep(this.env, provider, {
+            runOutputStep(this.env, provider, {
               ...runContext,
               label: options.name,
               attempt: ctx.attempt,
               command: options.command,
               cwd: options.cwd,
               commandTimeoutMs: config.commandTimeoutMs,
-              snapshot: inherited,
-              snapshotTtlSeconds: config.snapshotTtlSeconds,
+              inputs: options.inputs,
+              outputs: options.outputs ?? [],
+              outputTtlSeconds: config.outputTtlSeconds,
               cloudflareCredentials: options.cloudflareCredentials,
               sourceControlCredentials: options.sourceControlCredentials,
-              cachePaths: options.cache?.inputs,
               env: options.env,
               secrets: options.secrets,
             })
           )
           .then((output) =>
-            Object.freeze({
-              ...output,
-              runner: (nextOptions: RunnerOptions) =>
-                invoke(nextOptions, output.snapshot),
-            })
+            Object.freeze({ ...output, outputs: [...output.outputs] })
           );
       });
 
-    // CI ctx object
-    return Object.freeze({
-      runner: (options) => invoke(options, undefined),
-    });
+    return Object.freeze({ runner: invoke });
   }
 }
 
@@ -198,15 +181,15 @@ function resolveRunnerConfig(options: RunnerOptions): ResolvedRunnerConfig {
       `runner(${options.name}): config.commandTimeoutMs must not exceed ${maximum}ms`
     );
   }
-  const snapshotTtlSeconds = options.config?.snapshotRetentionSeconds;
-  if (snapshotTtlSeconds !== undefined) {
+  const outputTtlSeconds = options.config?.outputRetentionSeconds;
+  if (outputTtlSeconds !== undefined) {
     assertPositiveFinite(
-      snapshotTtlSeconds,
+      outputTtlSeconds,
       options.name,
-      'snapshotRetentionSeconds'
+      'outputRetentionSeconds'
     );
   }
-  return { workflow, commandTimeoutMs, snapshotTtlSeconds };
+  return { workflow, commandTimeoutMs, outputTtlSeconds };
 }
 
 function assertPositiveFinite(

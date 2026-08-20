@@ -9,7 +9,8 @@ export type RunStepInput = {
   command: string;
   cwd?: string;
   timeoutMs?: number;
-  source: SourceControlCheckout;
+  // Temporary legacy checkout path; explicit-output steps leave this undefined.
+  source?: SourceControlCheckout;
   extraEnv?: Record<string, string>;
   // Explicit outputs restored after the temporary source checkout, in order.
   inputs?: OutputHandle[];
