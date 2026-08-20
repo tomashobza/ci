@@ -46,6 +46,45 @@ side effects must therefore be idempotent, as required by Cloudflare Workflows.
 `CiRunnerResult.logs` contains raw command output and is not secret-redacted;
 only provider notification previews and failure messages are redacted.
 
+## Explicit inputs and outputs
+
+Each runner starts with an empty `/workspace`. Declare persistent directories as
+outputs and pass their returned handles explicitly to later runners:
+
+```ts
+const checkout = await ci.runner({
+  name: 'checkout',
+  command: 'git clone "$REPOSITORY_URL" .',
+  env: { REPOSITORY_URL: repositoryUrl },
+  outputs: [{ path: './', key: { value: revision } }],
+});
+const [source] = checkout.outputs;
+
+const install = await ci.runner({
+  name: 'install',
+  command: 'npm ci',
+  inputs: [source],
+  outputs: [
+    {
+      path: 'node_modules',
+      key: { files: ['package.json', 'package-lock.json'] },
+    },
+  ],
+});
+const [dependencies] = install.outputs;
+
+await ci.runner({
+  name: 'test',
+  command: 'npm test',
+  inputs: [source, dependencies],
+});
+```
+
+Input order controls overlapping restores: restore a parent output such as
+`/workspace` before a child such as `/workspace/node_modules`. A runner with no
+outputs always executes and creates no backup. A runner with outputs is skipped
+only when every declared output is reusable.
+
 ## Examples
 
 - [`examples/cloudflare-artifacts`](./examples/cloudflare-artifacts/) is a basic

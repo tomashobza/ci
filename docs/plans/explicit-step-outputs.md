@@ -2,7 +2,7 @@
 
 ## Status
 
-Active. Phases 1–4 are complete; explicit inputs and outputs are now the public workflow model.
+Complete. Explicit inputs and outputs are the only CI workflow model; the follow-up step-level cache redesign is tracked separately.
 
 ## Goal
 
@@ -177,9 +177,9 @@ This preserves the useful part of the existing failure snapshot behavior: the in
 
 Rename `snapshotRetentionSeconds` to `outputRetentionSeconds` and apply it to every generated output backup. The existing 30-day engine default can remain initially.
 
-## Current implementation impact
+## Original implementation impact
 
-The existing implementation is based on one `/workspace` snapshot per successful runner:
+The replaced implementation was based on one `/workspace` snapshot per successful runner:
 
 - `src/pipeline/types.ts` exposes `snapshot`, `cachePointer`, `cache`, and chained `result.runner()`.
 - `src/pipeline/ci-workflow.ts` passes the preceding snapshot implicitly.
@@ -280,7 +280,7 @@ Switch workflows to the explicit contract.
 
 Review scope: public types and workflow orchestration. This is the main breaking-change phase.
 
-### Phase 5: Consumers, cleanup, and documentation
+### Phase 5: Consumers, cleanup, and documentation — complete
 
 - Migrate both example pipelines.
 - Update self-healing to restore ordered failure inputs.

@@ -79,7 +79,7 @@ describe('CloudflareArtifactsSourceControlProvider', () => {
     expect(createToken).toHaveBeenLastCalledWith('write', 3600);
   });
 
-  it('returns blob hashes for matching files while walking the commit tree', async () => {
+  it('returns blob hashes for exact files while walking the commit tree', async () => {
     const readCommit = vi.fn().mockResolvedValue({ treeHash: 'root-tree' });
     const readTree = vi.fn(async (hash: string) => {
       if (hash === 'root-tree') {
@@ -135,7 +135,7 @@ describe('CloudflareArtifactsSourceControlProvider', () => {
     };
 
     await expect(
-      provider.listTreeBlobs(source, ['bun.lock', 'packages/**'])
+      provider.listTreeBlobs(source, ['bun.lock', 'packages/app/index.ts'])
     ).resolves.toEqual([
       { path: 'bun.lock', sha: 'blob-lock' },
       { path: 'packages/app/index.ts', sha: 'blob-index' },

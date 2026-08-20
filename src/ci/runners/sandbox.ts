@@ -1,13 +1,9 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { getSandbox, type DirectoryBackup } from '@cloudflare/sandbox';
+import { getSandbox } from '@cloudflare/sandbox';
 import { posix } from 'node:path';
 import type { Bindings } from '../../env';
-import {
-  checkoutSourceEnv,
-  checkoutSourceScript,
-} from '../../shared/source-checkout';
 import { slugify } from '../../shared/slugify';
 import {
   isWorkspaceOutputPath,
@@ -16,13 +12,12 @@ import {
 } from '../output';
 import type { RunStepInput, RunStepResult, Runner } from './runner';
 
-// Sandbox implementation limits. Pipeline-facing command and Snapshot
-// retention settings are supplied through RunnerConfig.
+// Sandbox implementation limits. Pipeline-facing command and output retention
+// settings are supplied through RunnerConfig.
 const WORKSPACE_DIR = '/workspace';
 const STDOUT_FILE = '/tmp/ci-step.out';
 const STDERR_FILE = '/tmp/ci-step.err';
 const COMMAND_TIMEOUT_MS = 11 * 60 * 1000;
-const SOURCE_TIMEOUT_MS = 5 * 60 * 1000;
 const PORT_READY_TIMEOUT_MS = 60_000;
 // Keep notification and failure previews bounded by slicing each stream to its
 // tail in the sandbox, where command failures usually surface.
@@ -30,7 +25,7 @@ const TAIL_BYTES = 28_000;
 // Two inline logs plus result metadata must remain below Workflows' 1 MiB limit.
 const INLINE_LOG_BYTES = 300_000;
 
-export class SandboxRunner implements Runner<DirectoryBackup> {
+export class SandboxRunner implements Runner {
   readonly name = 'sandbox';
 
   constructor(private readonly env: Bindings) {}
@@ -38,14 +33,10 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
   /**
    * Starts from an empty workspace, restores explicit inputs in order, runs the
    * command, and captures declared output directories after a successful exit.
-   * Temporary legacy callers may still supply source/restore and omit
-   * outputPaths until the cleanup phase. Large log streams keep the Sandbox
-   * alive until they are read or cancelled.
+   * Large log streams keep the Sandbox alive until they are read or cancelled.
    */
-  async run(
-    input: RunStepInput & { restore?: DirectoryBackup }
-  ): Promise<RunStepResult<DirectoryBackup>> {
-    const outputPaths = input.outputPaths?.map(normalizeOutputPath);
+  async run(input: RunStepInput): Promise<RunStepResult> {
+    const outputPaths = input.outputPaths.map(normalizeOutputPath);
     const inputs = input.inputs?.map(toDirectoryBackup) ?? [];
 
     // create the sandbox handle
@@ -57,30 +48,10 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
 
     let cleanupTransferredToStreams = false;
     try {
-      if (input.restore) {
-        await sandbox.restoreBackup(input.restore);
-      }
-      if (input.source) {
-        // Temporary legacy checkout path. Explicit-output steps start with an
-        // empty workspace and model source as an ordinary input.
-        await sandbox.exec(
-          checkoutSourceScript(
-            input.source,
-            WORKSPACE_DIR,
-            input.restore !== undefined
-          ),
-          {
-            cwd: '/',
-            timeout: SOURCE_TIMEOUT_MS,
-            env: checkoutSourceEnv(input.source),
-          }
-        );
-      } else if (!input.restore) {
-        await sandbox.exec(`mkdir -p ${WORKSPACE_DIR}`, {
-          cwd: '/',
-          timeout: 30_000,
-        });
-      }
+      await sandbox.exec(`mkdir -p ${WORKSPACE_DIR}`, {
+        cwd: '/',
+        timeout: 30_000,
+      });
 
       for (const restored of inputs) {
         // Restore order defines how overlapping parent and child inputs compose.
@@ -108,26 +79,14 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
         return { exitCode, logs: preview, preview };
       }
 
-      const captured =
-        outputPaths === undefined
-          ? {
-              snapshot: await sandbox.createBackup({
-                dir: WORKSPACE_DIR,
-                name: input.label,
-                multipart: true,
-                ttl: input.ttlSeconds,
-              }),
-            }
-          : {
-              outputs: await captureOutputs(sandbox, input, outputPaths),
-            };
+      const outputs = await captureOutputs(sandbox, input, outputPaths);
       const rawLogs = await readLogs(sandbox);
       const streams = [rawLogs.stdout, rawLogs.stderr].filter(
         (value): value is ReadableStream<Uint8Array> =>
           typeof value !== 'string'
       );
       if (streams.length === 0) {
-        return { exitCode, logs: rawLogs, preview, ...captured };
+        return { exitCode, logs: rawLogs, preview, outputs };
       }
 
       let remainingStreams = streams.length;
@@ -151,7 +110,7 @@ export class SandboxRunner implements Runner<DirectoryBackup> {
               : withCleanup(rawLogs.stderr, releaseStream),
         },
         preview,
-        ...captured,
+        outputs,
       };
     } finally {
       if (!cleanupTransferredToStreams) {
@@ -202,7 +161,7 @@ async function captureOutputs(
   return outputs;
 }
 
-function toDirectoryBackup(input: OutputHandle): DirectoryBackup {
+function toDirectoryBackup(input: OutputHandle) {
   if (!isWorkspaceOutputPath(input.path)) {
     throw new Error(
       `input path must be inside ${WORKSPACE_DIR}: ${input.path}`
@@ -265,8 +224,8 @@ function resolveCwd(cwd: string | undefined) {
     return WORKSPACE_DIR;
   }
   const normalized = posix.normalize(cwd);
-  // Commands stay inside the snapshotted workspace so chained runners cannot
-  // depend on filesystem state that lineage backups do not preserve.
+  // Commands stay inside the workspace so every persistent dependency can be
+  // represented by a declared output.
   if (
     posix.isAbsolute(normalized) ||
     normalized === '..' ||

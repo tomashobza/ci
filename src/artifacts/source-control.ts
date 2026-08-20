@@ -5,7 +5,6 @@ import type { CloudflareArtifacts } from '../pipeline';
 import type { SourceControlRepositoryFilter } from '../source-control-adapter';
 import type { Bindings } from '../env';
 import {
-  matchSourceControlTreeBlobs,
   SourceControlProvider,
   type SourceControlEvent,
   type SourceControlEventInput,
@@ -19,11 +18,11 @@ import {
 
 const SOURCE_TOKEN_TTL_SECONDS = 60 * 60;
 
-// The shipped @cloudflare/workers-types `ArtifactsRepo` does not yet declare
-// the hash-addressed read methods, but the runtime binding exposes them. These
-// mirror the git object reader: `readCommit` yields a commit (with its root
-// tree hash) and `readTree` yields one level of entries carrying immutable blob
-// hashes. Remove once the published types include them.
+// The Artifacts binding API documents these hash-addressed methods, but the
+// currently published/generated `ArtifactsRepo` types still omit them.
+// `readCommit` yields a commit with its root tree hash and `readTree` yields one
+// level of entries carrying immutable blob hashes. Remove this shim as soon as
+// the generated types expose the documented methods.
 type ArtifactsTreeEntry = {
   name: string;
   mode: string;
@@ -77,7 +76,7 @@ export class CloudflareArtifactsSourceControlProvider extends SourceControlProvi
   }
 
   /**
-   * Walks the commit tree and returns matching immutable blob hashes. Returns
+   * Walks the commit tree and returns exact immutable blob hashes. Returns
    * null when the untyped binding reads are unavailable so the runner can
    * safely bypass its cache.
    */
@@ -96,14 +95,14 @@ export class CloudflareArtifactsSourceControlProvider extends SourceControlProvi
         throw new Error(`Artifacts commit not found: ${source.sha}`);
       }
       const tree = await this.walkTree(repo, commit.treeHash, '');
-      return matchSourceControlTreeBlobs(tree, paths);
+      const requested = new Set(paths);
+      return tree.filter((entry) => requested.has(entry.path));
     } catch {
       return null;
     }
   }
 
-  // Walk the complete tree before filtering so glob patterns such as
-  // `packages/**` can match files at any depth.
+  // Walk the complete tree before selecting requested files at any depth.
   private async walkTree(
     repo: ArtifactsRepoReader,
     treeHash: string,
@@ -115,16 +114,18 @@ export class CloudflareArtifactsSourceControlProvider extends SourceControlProvi
         `Artifacts tree not found: ${treeHash} at ${prefix || '/'}`
       );
     }
-    const blobs: SourceControlTreeBlob[] = [];
-    for (const entry of entries) {
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.type === 'tree') {
-        blobs.push(...(await this.walkTree(repo, entry.hash, path)));
-      } else if (entry.type === 'blob') {
-        blobs.push({ path, sha: entry.hash });
-      }
-    }
-    return blobs;
+    const children = await Promise.all(
+      entries.map((entry): Promise<SourceControlTreeBlob[]> => {
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.type === 'tree') {
+          return this.walkTree(repo, entry.hash, path);
+        }
+        return Promise.resolve(
+          entry.type === 'blob' ? [{ path, sha: entry.hash }] : []
+        );
+      })
+    );
+    return children.flat();
   }
 
   /** Issues a one-hour read token as Artifacts command environment variables. */

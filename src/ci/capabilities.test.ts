@@ -1,17 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
 import type { Bindings } from '../env';
-import type { CiRunStepInput, CloudflareArtifacts } from '../pipeline';
+import type { CloudflareArtifacts } from '../pipeline';
 import type { SourceControlProvider } from '../source-control';
-import {
-  cloudflareArtifacts,
-  type SourceControlAdapter,
-} from '../source-control-adapter';
+import type { SourceControlAdapter } from '../source-control-adapter';
+import type { OutputHandle } from './output';
 
 const mocks = vi.hoisted(() => ({
-  lookupSnapshotCache: vi.fn(),
-  publishSnapshotCache: vi.fn(),
-  resolveCacheKey: vi.fn(),
+  lookupOutputCache: vi.fn(),
+  publishOutputCache: vi.fn(),
+  resolveOutputCacheKey: vi.fn(),
   run: vi.fn(),
 }));
 
@@ -22,84 +20,215 @@ vi.mock('./runners/sandbox', () => ({
 }));
 
 vi.mock('./cache', () => ({
-  lookupSnapshotCache: mocks.lookupSnapshotCache,
-  publishSnapshotCache: mocks.publishSnapshotCache,
-  resolveCacheKey: mocks.resolveCacheKey,
+  lookupOutputCache: mocks.lookupOutputCache,
+  normalizeOutputFilePaths: (_label: string, files: string[]) => files,
+  publishOutputCache: mocks.publishOutputCache,
+  resolveOutputCacheKey: mocks.resolveOutputCacheKey,
 }));
 
 import { runCiStep } from './capabilities';
 
 describe('runCiStep', () => {
-  afterEach(() => vi.restoreAllMocks());
-
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.lookupSnapshotCache.mockResolvedValue({ status: 'miss' });
-    mocks.resolveCacheKey.mockResolvedValue('cache-key');
-    mocks.publishSnapshotCache.mockImplementation((_env, { key }) =>
-      Promise.resolve({
-        key,
-        createdAt: '2026-07-22T00:00:00.000Z',
-        sizeBytes: 456,
-      })
+    mocks.resolveOutputCacheKey.mockImplementation(({ path }) =>
+      Promise.resolve(`output-key:${path}`)
     );
+    mocks.lookupOutputCache.mockResolvedValue({ status: 'miss' });
+    mocks.publishOutputCache.mockResolvedValue(undefined);
   });
 
-  it('rejects direct calls for another repository', async () => {
-    await expect(
-      runCiStep(
-        fromPartial<Bindings>({}),
-        cloudflareArtifacts({ owner: 'cloudflare', repo: 'example' }),
-        { ...input, source: { ...input.source, repo: 'other' } }
-      )
-    ).rejects.toThrow(
-      'Unsupported CI source: cloudflare-artifacts:cloudflare/other'
-    );
-  });
+  it('skips execution and returns ordered handles when every output hits', async () => {
+    const source = output('source', '/workspace');
+    const dependencies = output('dependencies', '/workspace/node_modules');
+    mocks.lookupOutputCache
+      .mockResolvedValueOnce({ status: 'hit', output: source })
+      .mockResolvedValueOnce({ status: 'hit', output: dependencies });
+    const { adapter, provider, succeed } = sourceControl();
 
-  it('returns inline logs and a workspace snapshot for uncached runs', async () => {
-    mocks.run.mockResolvedValue(successfulRun('lineage-1'));
-    const { adapter, succeed } = sourceControl();
-
-    const result = await runCiStep(fromPartial<Bindings>({}), adapter, input);
+    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
+      ...input,
+      env: { TOKEN: 'rotating-secret', NODE_ENV: 'production' },
+    });
 
     expect(result).toEqual({
       exitCode: 0,
-      logs: { stdout: 'ok', stderr: '' },
-      snapshot: { id: 'lineage-1', dir: '/workspace' },
-      cachePointer: undefined,
+      logs: { stdout: 'cache hit: reusing 2 outputs', stderr: '' },
+      outputs: [source, dependencies],
+      skipped: true,
     });
-    expect(succeed).toHaveBeenCalledOnce();
-    expect(mocks.publishSnapshotCache).not.toHaveBeenCalled();
+    expect(provider.listTreeBlobs).toHaveBeenCalledOnce();
+    expect(provider.listTreeBlobs).toHaveBeenCalledWith(expect.anything(), [
+      'package.json',
+      'package-lock.json',
+    ]);
+    expect(mocks.resolveOutputCacheKey).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        repository: 'cloudflare-artifacts:cloudflare/example',
+        label: 'install',
+        command: 'npm ci',
+        envNames: ['TOKEN', 'NODE_ENV'],
+        path: 'node_modules',
+        key: { files: ['package.json', 'package-lock.json'] },
+        blobs: [
+          { path: 'package.json', sha: 'package-hash' },
+          { path: 'package-lock.json', sha: 'lock-hash' },
+        ],
+      })
+    );
+    expect(provider.getSourceCheckout).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(mocks.publishOutputCache).not.toHaveBeenCalled();
+    expect(succeed).toHaveBeenCalledWith(
+      expect.objectContaining({ cacheHit: true })
+    );
   });
 
-  it('injects deployment credentials without using the CI host account', async () => {
-    mocks.run.mockResolvedValue(successfulRun('lineage-1'));
+  it('regenerates and publishes every output after a partial hit', async () => {
+    mocks.lookupOutputCache
+      .mockResolvedValueOnce({
+        status: 'hit',
+        output: output('old-source', '/workspace'),
+      })
+      .mockResolvedValueOnce({ status: 'miss' });
+    const generated = [
+      output('new-source', '/workspace'),
+      output('new-dependencies', '/workspace/node_modules'),
+    ];
+    mocks.run.mockResolvedValue(successfulRun(generated));
+    const { adapter, succeed } = sourceControl();
+    const sourceInput = output('input-source', '/workspace');
+
+    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
+      ...input,
+      inputs: [sourceInput],
+    });
+
+    expect(result).toMatchObject({ outputs: generated, skipped: false });
+    expect(mocks.run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inputs: [sourceInput],
+        outputPaths: ['./', 'node_modules'],
+      })
+    );
+    expect(mocks.publishOutputCache).toHaveBeenCalledTimes(2);
+    expect(mocks.publishOutputCache).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      {
+        key: 'output-key:./',
+        label: 'install',
+        output: generated[0],
+        producedBySha: 'abc123',
+      }
+    );
+    expect(mocks.publishOutputCache).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      {
+        key: 'output-key:node_modules',
+        label: 'install',
+        output: generated[1],
+        producedBySha: 'abc123',
+      }
+    );
+    expect(succeed).toHaveBeenCalledWith(
+      expect.objectContaining({ cacheHit: false })
+    );
+  });
+
+  it('always executes a step with no outputs and creates no cache entries', async () => {
+    mocks.run.mockResolvedValue(successfulRun([]));
+    const { adapter, provider } = sourceControl();
+
+    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
+      ...input,
+      outputs: [],
+    });
+
+    expect(result).toMatchObject({ outputs: [], skipped: false });
+    expect(provider.listTreeBlobs).not.toHaveBeenCalled();
+    expect(mocks.resolveOutputCacheKey).not.toHaveBeenCalled();
+    expect(mocks.lookupOutputCache).not.toHaveBeenCalled();
+    expect(mocks.run).toHaveBeenCalledWith(
+      expect.objectContaining({ outputPaths: [] })
+    );
+    expect(mocks.publishOutputCache).not.toHaveBeenCalled();
+  });
+
+  it('reuses an output published by an earlier workflow on another ref', async () => {
+    const stored = new Map<string, OutputHandle>();
+    mocks.lookupOutputCache.mockImplementation((_env, { key }) =>
+      Promise.resolve(
+        stored.has(key)
+          ? { status: 'hit', output: stored.get(key) }
+          : { status: 'miss' }
+      )
+    );
+    mocks.publishOutputCache.mockImplementation(
+      (_env, { key, output: handle }) => {
+        stored.set(key, handle);
+        return Promise.resolve();
+      }
+    );
+    const generated = output('generated-source', '/workspace');
+    mocks.run.mockResolvedValue(successfulRun([generated]));
     const { adapter } = sourceControl();
+    const oneOutput = { ...input, outputs: [input.outputs[0]!] };
+
+    const first = await runCiStep(
+      fromPartial<Bindings>({}),
+      adapter,
+      oneOutput
+    );
+    const second = await runCiStep(fromPartial<Bindings>({}), adapter, {
+      ...oneOutput,
+      source: {
+        ...oneOutput.source,
+        ref: 'refs/heads/feature',
+        sha: 'def456',
+      },
+    });
+
+    expect(first.skipped).toBe(false);
+    expect(second).toMatchObject({ outputs: [generated], skipped: true });
+    expect(mocks.run).toHaveBeenCalledOnce();
+  });
+
+  it('injects requested deployment and source-control credentials', async () => {
+    const generated = [
+      output('source', '/workspace'),
+      output('dependencies', '/workspace/node_modules'),
+    ];
+    mocks.run.mockResolvedValue(successfulRun(generated));
+    const { adapter, provider } = sourceControl();
+    vi.mocked(provider.getStepCredentialEnv).mockResolvedValue({
+      ARTIFACTS_TOKEN: 'source-token',
+    });
 
     await runCiStep(
-      fromPartial<Bindings>({
-        CF_TOKEN: 'deploy-token',
-        CLOUDFLARE_ACCOUNT_ID: 'ci-host-account',
-      }),
+      fromPartial<Bindings>({ CF_TOKEN: 'deployment-token' }),
       adapter,
       {
         ...input,
         cloudflareCredentials: { accountId: 'deployment-account' },
+        sourceControlCredentials: true,
       }
     );
 
     expect(mocks.run).toHaveBeenCalledWith(
       expect.objectContaining({
         extraEnv: {
+          ARTIFACTS_TOKEN: 'source-token',
           CLOUDFLARE_ACCOUNT_ID: 'deployment-account',
-          CLOUDFLARE_API_TOKEN: 'deploy-token',
+          CLOUDFLARE_API_TOKEN: 'deployment-token',
         },
       })
     );
   });
 
-  it('rejects malformed deployment credentials before starting a runner', async () => {
+  it('rejects malformed deployment credentials before execution', async () => {
     const { adapter } = sourceControl();
 
     await expect(
@@ -108,154 +237,56 @@ describe('runCiStep', () => {
         cloudflareCredentials: 'invalid' as never,
       })
     ).rejects.toThrow(
-      'runner(test): cloudflareCredentials must be true or contain an accountId'
+      'runner(install): cloudflareCredentials must be true or contain an accountId'
     );
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it('passes inherited lineage to the runner as a restore snapshot', async () => {
-    mocks.run.mockResolvedValue(successfulRun('lineage-2'));
-    const { adapter } = sourceControl();
-    const snapshot = { id: 'lineage-1', dir: '/workspace' };
-
-    await runCiStep(fromPartial<Bindings>({}), adapter, {
-      ...input,
-      snapshot,
-    });
-
-    expect(mocks.run).toHaveBeenCalledWith(
-      expect.objectContaining({ restore: snapshot })
-    );
-  });
-
-  it('configures workspace snapshot retention', async () => {
-    mocks.run.mockResolvedValue(successfulRun('lineage-1'));
-    const { adapter } = sourceControl();
-
-    await runCiStep(fromPartial<Bindings>({}), adapter, {
-      ...input,
-      snapshotTtlSeconds: 86_400,
-    });
-
-    expect(mocks.run).toHaveBeenCalledWith(
-      expect.objectContaining({ ttlSeconds: 86_400 })
-    );
-  });
-
-  it('publishes and returns snapshot metadata when cache is configured', async () => {
-    mocks.run.mockResolvedValue(successfulRun('cached-1'));
-    const { adapter } = sourceControl();
-
-    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
-      ...input,
-      cachePaths: ['pnpm-lock.yaml'],
-    });
-
-    expect(result.snapshot).toEqual({ id: 'cached-1', dir: '/workspace' });
-    expect(result.cachePointer).toEqual({
-      key: 'cache-key',
-      createdAt: '2026-07-22T00:00:00.000Z',
-      sizeBytes: 456,
-    });
-    expect(mocks.resolveCacheKey).toHaveBeenCalledWith({
-      repo: 'cloudflare-artifacts:cloudflare/example:refs/heads/main',
-      label: 'test',
-      command: 'bun run test',
-      cwd: undefined,
-      env: undefined,
-      paths: ['pnpm-lock.yaml'],
-      blobs: [{ path: 'pnpm-lock.yaml', sha: 'blob-sha' }],
-    });
-    expect(mocks.publishSnapshotCache).toHaveBeenCalledWith(expect.anything(), {
-      key: 'cache-key',
-      label: 'test',
-      snapshot: { id: 'cached-1', dir: '/workspace' },
-      producedBySha: 'abc123',
-    });
-  });
-
-  it('uses an explicit cache scope instead of its branch ref', async () => {
-    mocks.run.mockResolvedValue(successfulRun('cached-1'));
-    const { adapter } = sourceControl();
-
-    await runCiStep(fromPartial<Bindings>({}), adapter, {
-      ...input,
-      cachePaths: ['pnpm-lock.yaml'],
-      cacheScope: 'refs/cache/custom',
-    });
-
-    expect(mocks.resolveCacheKey).toHaveBeenCalledWith(
-      expect.objectContaining({
-        repo: 'cloudflare-artifacts:cloudflare/example:refs/cache/custom',
-      })
-    );
-  });
-
-  it('reuses a valid cached backup without starting a sandbox', async () => {
-    mocks.lookupSnapshotCache.mockResolvedValue({
-      status: 'hit',
-      snapshot: { id: 'cached-1', dir: '/workspace' },
-      cachePointer: {
-        key: 'cache-key',
-        createdAt: '2026-07-20T00:00:00.000Z',
-        sizeBytes: 456,
-      },
-    });
-    const { adapter } = sourceControl();
-
-    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
-      ...input,
-      cachePaths: ['pnpm-lock.yaml'],
-    });
-
-    expect(result.snapshot).toEqual({ id: 'cached-1', dir: '/workspace' });
-    expect(result.cachePointer?.key).toBe('cache-key');
-    expect(result.logs).toEqual({
-      stdout: 'cache hit: reusing cached-1',
-      stderr: '',
-    });
-    expect(mocks.run).not.toHaveBeenCalled();
-  });
-
-  it('rejects empty cache inputs', async () => {
-    const { adapter } = sourceControl();
-
-    await expect(
-      runCiStep(fromPartial<Bindings>({}), adapter, {
-        ...input,
-        cachePaths: [],
-      })
-    ).rejects.toThrow('cache(test): inputs must not be empty');
-    expect(mocks.run).not.toHaveBeenCalled();
-  });
-
-  it('runs without caching when the source fingerprint is unavailable', async () => {
-    mocks.run.mockResolvedValue(successfulRun('uncached-1'));
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('fails closed when artifact blob hashes are unavailable', async () => {
     const { adapter, provider } = sourceControl();
     vi.mocked(provider.listTreeBlobs).mockResolvedValue(null);
 
-    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
-      ...input,
-      cachePaths: ['pnpm-lock.yaml'],
-    });
-
-    expect(result.cachePointer).toBeUndefined();
-    expect(mocks.run).toHaveBeenCalledOnce();
-    expect(mocks.resolveCacheKey).not.toHaveBeenCalled();
-    expect(mocks.lookupSnapshotCache).not.toHaveBeenCalled();
-    expect(mocks.publishSnapshotCache).not.toHaveBeenCalled();
-    expect(warning).toHaveBeenCalledWith(
-      '[cache] source fingerprint unavailable; skipping cache',
-      {
-        label: 'test',
-        provider: 'cloudflare-artifacts',
-        paths: ['pnpm-lock.yaml'],
-      }
-    );
+    await expect(
+      runCiStep(fromPartial<Bindings>({}), adapter, input)
+    ).rejects.toThrow('artifact blob hashes unavailable');
+    expect(mocks.lookupOutputCache).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
   });
 
-  it('throws failed commands and does not publish a backup', async () => {
+  it('rejects a successful sandbox result without declared outputs', async () => {
+    mocks.run.mockResolvedValue({
+      exitCode: 0,
+      logs: { stdout: 'ok', stderr: '' },
+      preview: { stdout: 'ok', stderr: '' },
+    });
+    const { adapter, fail } = sourceControl();
+
+    await expect(
+      runCiStep(fromPartial<Bindings>({}), adapter, input)
+    ).rejects.toThrow('install did not produce its declared outputs');
+    expect(mocks.publishOutputCache).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledOnce();
+  });
+
+  it('redacts environment values from failed command diagnostics', async () => {
+    mocks.run.mockResolvedValue({
+      exitCode: 1,
+      logs: { stdout: '', stderr: 'token=super-secret' },
+      preview: { stdout: '', stderr: 'token=super-secret' },
+    });
+    const { adapter, fail } = sourceControl();
+
+    const failure = await runCiStep(fromPartial<Bindings>({}), adapter, {
+      ...input,
+      env: { API_TOKEN: 'super-secret' },
+    }).catch((error) => error);
+
+    expect(failure.message).toContain('token=[REDACTED]');
+    expect(JSON.stringify(fail.mock.calls)).not.toContain('super-secret');
+    expect(mocks.publishOutputCache).not.toHaveBeenCalled();
+  });
+
+  it('does not publish outputs from a failed command', async () => {
     mocks.run.mockResolvedValue({
       exitCode: 1,
       logs: { stdout: '', stderr: 'failed' },
@@ -265,38 +296,22 @@ describe('runCiStep', () => {
 
     await expect(
       runCiStep(fromPartial<Bindings>({}), adapter, input)
-    ).rejects.toThrow('test failed with exit code 1');
+    ).rejects.toThrow('install failed with exit code 1');
+    expect(mocks.publishOutputCache).not.toHaveBeenCalled();
     expect(fail).toHaveBeenCalledOnce();
-    expect(mocks.publishSnapshotCache).not.toHaveBeenCalled();
-  });
-
-  it('redacts injected values from failed command diagnostics', async () => {
-    mocks.run.mockResolvedValue({
-      exitCode: 1,
-      logs: { stdout: '', stderr: 'token=super-secret-value' },
-      preview: { stdout: '', stderr: 'token=super-secret-value' },
-    });
-    const { adapter, fail } = sourceControl();
-
-    const failure = await runCiStep(fromPartial<Bindings>({}), adapter, {
-      ...input,
-      env: { API_TOKEN: 'super-secret-value' },
-    }).catch((error) => error);
-
-    expect(failure.message).toContain('token=[REDACTED]');
-    expect(failure.message).not.toContain('super-secret-value');
-    expect(JSON.stringify(fail.mock.calls[0]![0])).not.toContain(
-      'super-secret-value'
-    );
   });
 });
 
-function successfulRun(id: string) {
+function output(id: string, path: string): OutputHandle {
+  return { id, path };
+}
+
+function successfulRun(outputs: OutputHandle[]) {
   return {
     exitCode: 0,
     logs: { stdout: 'ok', stderr: '' },
     preview: { stdout: 'ok', stderr: '' },
-    snapshot: { id, dir: '/workspace' },
+    outputs,
   };
 }
 
@@ -308,9 +323,10 @@ function sourceControl() {
       kind: 'archive',
       url: 'https://example.com/source',
     }),
-    listTreeBlobs: vi
-      .fn()
-      .mockResolvedValue([{ path: 'pnpm-lock.yaml', sha: 'blob-sha' }]),
+    listTreeBlobs: vi.fn().mockResolvedValue([
+      { path: 'package.json', sha: 'package-hash' },
+      { path: 'package-lock.json', sha: 'lock-hash' },
+    ]),
     getStepCredentialEnv: vi.fn().mockResolvedValue({}),
     startStepNotification: vi.fn().mockResolvedValue({ succeed, fail }),
   });
@@ -333,7 +349,14 @@ const input = {
     ref: 'refs/heads/main',
     sha: 'abc123',
   },
-  instanceId: 'instance-1',
-  label: 'test',
-  command: 'bun run test',
-} satisfies CiRunStepInput;
+  instanceId: 'workflow-1',
+  label: 'install',
+  command: 'npm ci',
+  outputs: [
+    { path: './', key: { value: 'abc123' } },
+    {
+      path: 'node_modules',
+      key: { files: ['package.json', 'package-lock.json'] },
+    },
+  ],
+};

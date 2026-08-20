@@ -58,7 +58,10 @@ const failure: HealFailure = {
       output: 'lint failed',
     },
   ],
-  snapshot: { id: 'snapshot-1', dir: '/workspace' },
+  inputs: [
+    { id: 'source', path: '/workspace' },
+    { id: 'dependencies', path: '/workspace/node_modules' },
+  ],
   verificationCommands: [
     { command: 'npm run test' },
     { command: 'npm run lint', cwd: 'apps/example' },
@@ -184,7 +187,7 @@ describe('HealingAgent', () => {
     expect(mocks.openPushSandbox).toHaveBeenCalledWith(expect.anything(), {
       id: 'run-1',
       source: expect.objectContaining({ token: 'read-token' }),
-      snapshot: { id: 'verified-backup', dir: '/workspace' },
+      checkpoint: { id: 'verified-backup', dir: '/workspace' },
     });
     expect(createPullRequest).toHaveBeenCalledWith(
       expect.objectContaining({

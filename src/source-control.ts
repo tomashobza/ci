@@ -21,36 +21,6 @@ export type SourceControlSource = {
 
 export type SourceControlTreeBlob = { path: string; sha: string };
 
-export function matchSourceControlTreeBlobs(
-  tree: SourceControlTreeBlob[],
-  patterns: string[]
-): SourceControlTreeBlob[] {
-  const regexps = patterns.map(globToRegExp);
-  return tree.filter((entry) => regexps.some((re) => re.test(entry.path)));
-}
-
-// `*` matches within a path segment; `**` matches across segments.
-function globToRegExp(glob: string): RegExp {
-  let pattern = '^';
-  for (let index = 0; index < glob.length; index++) {
-    const char = glob[index];
-    if (char === '*' && glob[index + 1] === '*') {
-      if (glob[index + 2] === '/') {
-        pattern += '(?:.*/)?';
-        index += 2;
-      } else {
-        pattern += '.*';
-        index++;
-      }
-    } else if (char === '*') {
-      pattern += '[^/]*';
-    } else {
-      pattern += char.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-    }
-  }
-  return new RegExp(`${pattern}$`);
-}
-
 export type SourceControlPushCredentials = {
   remote: string;
   token: string;
@@ -145,7 +115,7 @@ export abstract class SourceControlProvider<
   ): Promise<SourceControlCheckout>;
 
   /**
-   * Lists content hashes for source files matching the cache input paths.
+   * Lists content hashes for exact repository-relative cache input files.
    * Returns null when the provider cannot safely fingerprint the source.
    */
   abstract listTreeBlobs(

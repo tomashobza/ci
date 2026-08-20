@@ -4,11 +4,7 @@
 import { z } from 'zod';
 import type { Bindings } from '../env';
 import { posix } from 'node:path';
-import type { CacheSnapshotPointer, DirectoryBackup } from '../pipeline';
-import {
-  matchSourceControlTreeBlobs,
-  type SourceControlTreeBlob,
-} from '../source-control';
+import type { SourceControlTreeBlob } from '../source-control';
 import {
   isWorkspaceOutputPath,
   normalizeOutputPath,
@@ -16,8 +12,7 @@ import {
   type OutputKey,
 } from './output';
 
-// Pointer to a previously captured snapshot, stored in BACKUP_BUCKET under
-// `cache/<key>.json`. Reused when the cache key's inputs are unchanged.
+// Pointer to a reusable output, stored under `cache/<key>.json`.
 const BACKUP_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cachePointerSchema = z.object({
@@ -35,16 +30,6 @@ const backupMetadataSchema = z.object({
 
 export type CachePointer = z.infer<typeof cachePointerSchema>;
 
-export type CacheKeyInput = {
-  repo: string;
-  label: string;
-  command: string;
-  cwd?: string;
-  env?: Record<string, string>;
-  paths: string[];
-  blobs: SourceControlTreeBlob[];
-};
-
 export type OutputCacheKeyInput = {
   // Provider and repository namespace. Outputs may be shared across refs.
   repository: string;
@@ -56,29 +41,6 @@ export type OutputCacheKeyInput = {
   key: OutputKey;
   // Required only for a file-derived key. Entries may include unrelated files.
   blobs?: SourceControlTreeBlob[];
-};
-
-// A cache hit yields two distinct things: `snapshot`, the handle to the actual
-// workspace backup to restore, and `cachePointer`, the metadata of the
-// deterministic R2 pointer that let us find that backup. They are separate
-// because only `snapshot` is restorable; `cachePointer` is bookkeeping about the
-// indirection, not a workspace.
-export type SnapshotCacheLookup =
-  | {
-      status: 'hit';
-      snapshot: DirectoryBackup;
-      cachePointer: CacheSnapshotPointer;
-    }
-  | { status: 'miss' };
-
-export type SnapshotCacheInput = {
-  key: string;
-  label: string;
-};
-
-export type PublishSnapshotCacheInput = SnapshotCacheInput & {
-  snapshot: DirectoryBackup;
-  producedBySha: string;
 };
 
 export type OutputCacheLookup =
@@ -105,33 +67,6 @@ const BACKUP_ARCHIVE = 'data.sqsh';
 // here won't be rejected as expired when a consumer step restores it minutes
 // later.
 const TTL_BUFFER_MS = 60_000;
-
-/**
- * Builds a stable cache key from the repository scope, runner label, command
- * settings, and matching source content hashes. Throws when no input paths match.
- */
-export async function resolveCacheKey(input: CacheKeyInput): Promise<string> {
-  const matches = matchSourceControlTreeBlobs(input.blobs, input.paths);
-  if (matches.length === 0) {
-    throw new Error(
-      `cache(${input.label}): no files matched ${input.paths.join(', ')}`
-    );
-  }
-  const fingerprint = matches
-    .map((entry) => `${entry.path}:${entry.sha}`)
-    .sort()
-    .join('\n');
-  const execution = JSON.stringify({
-    command: input.command,
-    cwd: input.cwd ?? null,
-    env: Object.entries(input.env ?? {}).sort(([left], [right]) =>
-      left.localeCompare(right)
-    ),
-  });
-  return sha256Hex(
-    `${input.repo}\n${input.label}\n${execution}\n${fingerprint}`
-  );
-}
 
 /**
  * Resolves the deterministic address for one declared output from its
@@ -342,83 +277,6 @@ export async function publishOutputCache(
     path,
     producedBySha: input.producedBySha,
   });
-}
-
-/**
- * Reads a cache pointer and checks that its Snapshot metadata and archive are
- * still usable. Missing, expired, or invalid data is returned as a cache miss.
- */
-export async function lookupSnapshotCache(
-  env: Bindings,
-  input: SnapshotCacheInput
-): Promise<SnapshotCacheLookup> {
-  const pointer = await readCachePointer(env, input.key);
-  console.log('[cache] pointer read', {
-    label: input.label,
-    cacheKey: input.key,
-    found: pointer !== null,
-    backupId: pointer?.backupId,
-    producedBySha: pointer?.producedBySha,
-  });
-
-  const metadata = pointer
-    ? await readBackupMetadata(env, pointer.backupId)
-    : null;
-  if (pointer && !metadata) {
-    console.log('[cache] pointer found but backup unusable (missing/expired)', {
-      label: input.label,
-      backupId: pointer.backupId,
-    });
-  }
-  console.log('[cache] decision', {
-    label: input.label,
-    result: pointer && metadata ? 'HIT' : 'MISS',
-  });
-
-  if (!pointer || !metadata) {
-    return { status: 'miss' };
-  }
-  return {
-    status: 'hit',
-    snapshot: { id: pointer.backupId, dir: pointer.dir },
-    cachePointer: { key: input.key, ...metadata },
-  };
-}
-
-/**
- * Makes an already-created workspace backup rediscoverable by a future run.
- * The backup itself is not created here (the sandbox wrote it under a random
- * id); this only writes the second-order indirection: a small R2 pointer at a
- * deterministic, content-addressed key that records the backup's random id.
- * Returns the pointer's metadata. Throws when the backup is missing, expired,
- * or outside `/workspace`.
- */
-export async function publishSnapshotCache(
-  env: Bindings,
-  input: PublishSnapshotCacheInput
-): Promise<CacheSnapshotPointer> {
-  const { id, dir } = input.snapshot;
-  if (!isWorkspaceOutputPath(dir)) {
-    throw new Error(`${input.label} produced a backup outside /workspace`);
-  }
-  const metadata = await readBackupMetadata(env, id);
-  if (!metadata) {
-    throw new Error(`${input.label} produced an unreadable cache backup`);
-  }
-  const cachePointer = { key: input.key, ...metadata };
-  await writeCachePointer(env, input.key, {
-    backupId: id,
-    dir,
-    producedBySha: input.producedBySha,
-    createdAt: metadata.createdAt,
-  });
-  console.log('[cache] pointer written', {
-    label: input.label,
-    cacheKey: input.key,
-    backupId: id,
-    producedBySha: input.producedBySha,
-  });
-  return cachePointer;
 }
 
 // A pointer is only worth reusing if its backup archive still exists and is

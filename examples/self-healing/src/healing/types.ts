@@ -1,6 +1,6 @@
 import type {
   CreatePullRequestResult,
-  DirectoryBackup,
+  OutputHandle,
   RunnerOptions,
   SourceControlSource,
 } from '@cloudflare/ci/worker';
@@ -17,7 +17,7 @@ export type HealFailure = {
   source: SourceControlSource;
   baseBranch: string;
   failures: ObservedFailure[];
-  snapshot?: DirectoryBackup;
+  inputs: OutputHandle[];
   verificationCommands: VerificationCommand[];
 };
 

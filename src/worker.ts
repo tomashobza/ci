@@ -10,4 +10,4 @@ export type {
   SourceControlSource,
 } from './source-control';
 export type { Bindings as CiBindings } from './env';
-export type { DirectoryBackup, RunnerOptions } from './pipeline/types';
+export type { OutputHandle, RunnerOptions } from './pipeline/types';

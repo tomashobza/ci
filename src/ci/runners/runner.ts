@@ -2,22 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { OutputHandle } from '../output';
-import type { SourceControlCheckout } from '../../source-control';
 
 export type RunStepInput = {
   label: string;
   command: string;
   cwd?: string;
   timeoutMs?: number;
-  // Temporary legacy checkout path; explicit-output steps leave this undefined.
-  source?: SourceControlCheckout;
   extraEnv?: Record<string, string>;
-  // Explicit outputs restored after the temporary source checkout, in order.
+  // Explicit outputs restored in order before the command.
   inputs?: OutputHandle[];
-  // Relative workspace directories to capture after successful execution.
-  // Undefined retains the legacy workspace snapshot; an empty list captures none.
-  outputPaths?: string[];
-  // Backup TTL in seconds. Omitted falls back to the sandbox default (3 days).
+  // Relative workspace directories captured after successful execution.
+  outputPaths: string[];
+  // Output TTL in seconds. Omitted falls back to the Sandbox default (3 days).
   ttlSeconds?: number;
 };
 
@@ -30,13 +26,11 @@ export type RunOutput = {
   preview: { stdout: string; stderr: string };
 };
 
-export type RunStepResult<S> = RunOutput & {
-  // Legacy workspace lineage, retained until the public API cutover.
-  snapshot?: S;
+export type RunStepResult = RunOutput & {
   outputs?: OutputHandle[];
 };
 
-export interface Runner<S> {
+export interface Runner {
   readonly name: string;
-  run(input: RunStepInput & { restore?: S }): Promise<RunStepResult<S>>;
+  run(input: RunStepInput): Promise<RunStepResult>;
 }

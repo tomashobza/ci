@@ -1,6 +1,6 @@
 import { Think, type TurnConfig } from '@cloudflare/think';
 import { tool, type ToolSet } from 'ai';
-import { type DirectoryBackup } from '@cloudflare/ci/worker';
+import type { DirectoryBackup } from '@cloudflare/sandbox';
 import {
   cloudflareArtifacts,
   type SourceControlAdapter,
@@ -140,7 +140,7 @@ export class HealingAgent extends Think<Bindings> {
     const sandbox = (await openHealingSandbox(this.env, {
       id: failure.runId,
       source: checkout,
-      snapshot: failure.snapshot,
+      inputs: failure.inputs,
     })) as ActiveSandbox;
     this.sandbox = sandbox;
     this.failedCommands = uniqueCommands(
@@ -189,7 +189,7 @@ export class HealingAgent extends Think<Bindings> {
     const pushSandbox = await openPushSandbox(this.env, {
       id: failure.runId,
       source: freshCheckout,
-      snapshot: verifiedWorkspace,
+      checkpoint: verifiedWorkspace,
     });
     try {
       const changes = await inspectHealingChanges(pushSandbox);

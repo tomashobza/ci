@@ -12,52 +12,11 @@ import { SandboxRunner } from './sandbox';
 describe('SandboxRunner', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('returns separate inline logs and creates a lineage backup', async () => {
-    const sandbox = fakeSandbox();
-    mocks.getSandbox.mockReturnValue(sandbox);
-
-    const result = await runner().run({ ...input, cwd: 'apps/example' });
-
-    expect(result).toEqual({
-      exitCode: 0,
-      logs: { stdout: 'stdout', stderr: 'stderr' },
-      preview: { stdout: 'stdout tail', stderr: 'stderr tail' },
-      snapshot: { id: 'backup-1', dir: '/workspace' },
-    });
-    expect(sandbox.startProcess).toHaveBeenCalledWith(expect.any(String), {
-      cwd: '/workspace/apps/example',
-      env: { CI: 'true' },
-      autoCleanup: false,
-    });
-    expect(sandbox.createBackup).toHaveBeenCalledOnce();
-    expect(sandbox.destroy).toHaveBeenCalledOnce();
-  });
-
-  it('restores a snapshot before overlaying the current source', async () => {
-    const sandbox = fakeSandbox();
-    mocks.getSandbox.mockReturnValue(sandbox);
-    const restore = { id: 'previous-backup', dir: '/workspace' };
-
-    await runner().run({ ...input, restore });
-
-    expect(sandbox.restoreBackup).toHaveBeenCalledWith(restore);
-    expect(sandbox.restoreBackup.mock.invocationCallOrder[0]).toBeLessThan(
-      sandbox.exec.mock.invocationCallOrder[0]!
-    );
-    expect(sandbox.exec).toHaveBeenNthCalledWith(
-      1,
-      expect.stringMatching(/^mkdir -p/),
-      expect.objectContaining({ cwd: '/' })
-    );
-  });
-
   it('starts empty and restores explicit inputs in declaration order', async () => {
     const sandbox = fakeSandbox();
     mocks.getSandbox.mockReturnValue(sandbox);
-    const { source: _legacySource, ...explicitInput } = input;
-
     await runner().run({
-      ...explicitInput,
+      ...input,
       inputs: [
         { id: 'source', path: '/workspace' },
         {
@@ -89,7 +48,7 @@ describe('SandboxRunner', () => {
     );
   });
 
-  it('captures explicit outputs in declaration order without a lineage snapshot', async () => {
+  it('captures explicit outputs in declaration order', async () => {
     const sandbox = fakeSandbox();
     mocks.getSandbox.mockReturnValue(sandbox);
 
@@ -107,7 +66,6 @@ describe('SandboxRunner', () => {
         { id: 'backup-2', path: '/workspace/node_modules' },
       ],
     });
-    expect(result).not.toHaveProperty('snapshot');
     expect(sandbox.createBackup).toHaveBeenNthCalledWith(1, {
       dir: '/workspace',
       name: 'test-1',
@@ -129,7 +87,6 @@ describe('SandboxRunner', () => {
     const result = await runner().run({ ...input, outputPaths: [] });
 
     expect(result.outputs).toEqual([]);
-    expect(result).not.toHaveProperty('snapshot');
     expect(sandbox.createBackup).not.toHaveBeenCalled();
   });
 
@@ -178,7 +135,6 @@ describe('SandboxRunner', () => {
       exitCode: 1,
       logs: { stdout: 'stdout tail', stderr: 'stderr tail' },
     });
-    expect(result).not.toHaveProperty('snapshot');
     expect(sandbox.createBackup).not.toHaveBeenCalled();
     expect(sandbox.destroy).toHaveBeenCalledOnce();
   });
@@ -286,5 +242,5 @@ function fakeSandbox(options?: {
 const input = {
   label: 'test',
   command: 'pnpm test',
-  source: { kind: 'archive', url: 'https://example.com/source.tar.gz' },
+  outputPaths: [],
 } satisfies RunStepInput;

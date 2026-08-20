@@ -20,8 +20,8 @@ describe('withStepNotification', () => {
     ).resolves.toEqual({
       exitCode: 0,
       logs: execution.logs,
-      snapshot: execution.snapshot,
-      cachePointer: undefined,
+      outputs: execution.outputs,
+      skipped: false,
     });
     expect(handle.succeed).toHaveBeenCalledWith(
       expect.objectContaining({ cacheHit: true, command: 'pnpm test' })
@@ -29,16 +29,16 @@ describe('withStepNotification', () => {
     expect(handle.fail).not.toHaveBeenCalled();
   });
 
-  it('reports a successful execution without a snapshot as a failure', async () => {
+  it('reports a successful execution without outputs as a failure', async () => {
     const handle = notificationHandle();
 
     await expect(
       withStepNotification(
         notificationInput(handle),
-        () => Promise.resolve(successfulExecution({ snapshot: undefined })),
+        () => Promise.resolve(successfulExecution({ outputs: undefined })),
         passthrough
       )
-    ).rejects.toThrow('test did not produce a workspace snapshot');
+    ).rejects.toThrow('test did not produce its declared outputs');
     expect(handle.succeed).not.toHaveBeenCalled();
     expect(handle.fail).toHaveBeenCalledOnce();
   });
@@ -73,6 +73,7 @@ describe('withStepNotification', () => {
           exitCode: 1,
           logs: { stdout, stderr: '' },
           preview,
+          skipped: false,
           cacheHit: false,
         }),
       passthrough
@@ -105,6 +106,7 @@ describe('withStepNotification', () => {
             exitCode: 1,
             logs: { stdout, stderr: '' },
             preview: { stdout: '', stderr: 'command failed' },
+            skipped: false,
             cacheHit: false,
           }),
         passthrough
@@ -172,7 +174,8 @@ function successfulExecution(
     exitCode: 0,
     logs: { stdout: 'ok', stderr: '' },
     preview: { stdout: 'ok', stderr: '' },
-    snapshot: { id: 'backup-1', dir: '/workspace' },
+    outputs: [{ id: 'backup-1', path: '/workspace' }],
+    skipped: false,
     cacheHit: false,
     ...overrides,
   };

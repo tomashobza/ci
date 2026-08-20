@@ -12,11 +12,11 @@ import { cloudflareArtifacts } from '../source-control-adapter';
 import type { Bindings } from '../env';
 
 const mocks = vi.hoisted(() => ({
-  runOutputStep: vi.fn(),
+  runCiStep: vi.fn(),
 }));
 
 vi.mock('../ci/capabilities', () => ({
-  runOutputStep: mocks.runOutputStep,
+  runCiStep: mocks.runCiStep,
 }));
 
 vi.mock('cloudflare:workers', () => ({
@@ -136,7 +136,7 @@ class StartedWhileSettlingWorkflow extends CIWorkflow<CloudflareArtifacts> {
     const first = ci.runner({ name: 'first', command: 'run first' });
     const sibling = ci.runner({ name: 'sibling', command: 'run sibling' });
     await Promise.all([
-      first.then(() => ci.runner({ name: 'chained', command: 'run chained' })),
+      first.then(() => ci.runner({ name: 'later', command: 'run later' })),
       sibling,
     ]);
   }
@@ -193,11 +193,11 @@ const event = {
 
 describe('CIWorkflow ci.runner', () => {
   beforeEach(() => {
-    mocks.runOutputStep.mockReset();
+    mocks.runCiStep.mockReset();
   });
 
   it('passes explicit outputs and inputs through Workflow steps', async () => {
-    mocks.runOutputStep.mockImplementation(
+    mocks.runCiStep.mockImplementation(
       (_env, _provider, { label }: { label: string }) =>
         Promise.resolve({
           exitCode: 0,
@@ -217,7 +217,7 @@ describe('CIWorkflow ci.runner', () => {
       conclusion: 'success',
     });
 
-    expect(mocks.runOutputStep).toHaveBeenCalledTimes(2);
+    expect(mocks.runCiStep).toHaveBeenCalledTimes(2);
     expect(step.do).toHaveBeenNthCalledWith(
       1,
       'install',
@@ -227,7 +227,7 @@ describe('CIWorkflow ci.runner', () => {
       },
       expect.any(Function)
     );
-    expect(mocks.runOutputStep).toHaveBeenNthCalledWith(
+    expect(mocks.runCiStep).toHaveBeenNthCalledWith(
       1,
       env,
       TestWorkflow.getProvider(),
@@ -243,7 +243,7 @@ describe('CIWorkflow ci.runner', () => {
         sourceControlCredentials: true,
       })
     );
-    expect(mocks.runOutputStep).toHaveBeenNthCalledWith(
+    expect(mocks.runCiStep).toHaveBeenNthCalledWith(
       2,
       env,
       TestWorkflow.getProvider(),
@@ -274,11 +274,10 @@ describe('CIWorkflow ci.runner', () => {
       skipped: false,
     });
     expect(workflow.installResult).not.toHaveProperty('runner');
-    expect(workflow.installResult).not.toHaveProperty('snapshot');
   });
 
   it('passes a result handle explicitly to a later runner', async () => {
-    mocks.runOutputStep.mockImplementation(
+    mocks.runCiStep.mockImplementation(
       (_env, _provider, { label }: { label: string }) =>
         Promise.resolve({
           exitCode: 0,
@@ -301,7 +300,7 @@ describe('CIWorkflow ci.runner', () => {
       outputs: [{ id: 'first-output', path: '/workspace' }],
       skipped: false,
     });
-    expect(mocks.runOutputStep).toHaveBeenNthCalledWith(
+    expect(mocks.runCiStep).toHaveBeenNthCalledWith(
       2,
       expect.anything(),
       DataflowWorkflow.getProvider(),
@@ -314,7 +313,7 @@ describe('CIWorkflow ci.runner', () => {
   });
 
   it('does not start downstream runners after a failed command', async () => {
-    mocks.runOutputStep.mockRejectedValue(new Error('install failed'));
+    mocks.runCiStep.mockRejectedValue(new Error('install failed'));
     const workflow = new TestWorkflow(
       fromPartial<ExecutionContext>({}),
       fromPartial<Bindings>({})
@@ -358,12 +357,12 @@ describe('CIWorkflow ci.runner', () => {
       },
     });
     expect(failure.runner).not.toHaveProperty('sourceControlCredentials');
-    expect(mocks.runOutputStep).toHaveBeenCalledOnce();
+    expect(mocks.runCiStep).toHaveBeenCalledOnce();
   });
 
   it('records the failed runner inputs for recovery', async () => {
     const source = { id: 'source-output', path: '/workspace' };
-    mocks.runOutputStep.mockImplementation(
+    mocks.runCiStep.mockImplementation(
       (_env, _provider, { label }: { label: string }) =>
         label === 'first'
           ? Promise.resolve({
@@ -393,7 +392,7 @@ describe('CIWorkflow ci.runner', () => {
   it('reports parallel failures in declaration order', async () => {
     const first = deferred<never>();
     const second = deferred<never>();
-    mocks.runOutputStep.mockImplementation(
+    mocks.runCiStep.mockImplementation(
       (_env, _provider, { label }: { label: string }) =>
         label === 'first' ? first.promise : second.promise
     );
@@ -402,9 +401,7 @@ describe('CIWorkflow ci.runner', () => {
       fromPartial<Bindings>({})
     );
     const running = workflow.run(event, immediateWorkflowStep());
-    await vi.waitFor(() =>
-      expect(mocks.runOutputStep).toHaveBeenCalledTimes(2)
-    );
+    await vi.waitFor(() => expect(mocks.runCiStep).toHaveBeenCalledTimes(2));
 
     second.reject(new Error('second failed first'));
     first.reject(new Error('first failed second'));
@@ -434,7 +431,7 @@ describe('CIWorkflow ci.runner', () => {
 
   it('includes a later failure started while siblings settle', async () => {
     const first = deferred<ReturnType<typeof successfulStep>>();
-    mocks.runOutputStep.mockImplementation(
+    mocks.runCiStep.mockImplementation(
       (_env, _provider, { label }: { label: string }) => {
         if (label === 'first') {
           return first.promise;
@@ -447,14 +444,12 @@ describe('CIWorkflow ci.runner', () => {
       fromPartial<Bindings>({})
     );
     const running = workflow.run(event, immediateWorkflowStep());
-    await vi.waitFor(() =>
-      expect(mocks.runOutputStep).toHaveBeenCalledTimes(2)
-    );
+    await vi.waitFor(() => expect(mocks.runCiStep).toHaveBeenCalledTimes(2));
 
     first.resolve(successfulStep());
     const failure = await running.catch((error) => error);
 
-    expect(mocks.runOutputStep).toHaveBeenCalledTimes(3);
+    expect(mocks.runCiStep).toHaveBeenCalledTimes(3);
     expect(failure).toMatchObject({
       runner: { name: 'sibling', command: 'run sibling' },
       diagnostics: {
@@ -464,14 +459,14 @@ describe('CIWorkflow ci.runner', () => {
             output: 'sibling failed',
           },
           {
-            runner: { name: 'chained', command: 'run chained' },
-            output: 'chained failed',
+            runner: { name: 'later', command: 'run later' },
+            output: 'later failed',
           },
         ],
         runners: [
           { name: 'first', command: 'run first' },
           { name: 'sibling', command: 'run sibling' },
-          { name: 'chained', command: 'run chained' },
+          { name: 'later', command: 'run later' },
         ],
       },
     });
@@ -533,7 +528,7 @@ describe('CIWorkflow ci.runner', () => {
     ).rejects.toThrow(
       'Unsupported CI source: cloudflare-artifacts:cloudflare/other'
     );
-    expect(mocks.runOutputStep).not.toHaveBeenCalled();
+    expect(mocks.runCiStep).not.toHaveBeenCalled();
   });
 
   it('normalizes direct Artifacts trigger payloads before running a pipeline', async () => {

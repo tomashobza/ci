@@ -2,7 +2,7 @@
 
 ## Status
 
-Deferred until the explicit-step-outputs plan and its legacy cleanup are complete.
+Planned. The explicit-step-outputs migration and legacy cleanup are complete; implementation has not started.
 
 ## Goal
 

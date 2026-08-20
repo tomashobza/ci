@@ -21,7 +21,7 @@ import {
   type SourceControlAdapter,
 } from '../source-control-adapter';
 import type { Bindings } from '../env';
-import { runOutputStep, type OutputRunStepInput } from '../ci/capabilities';
+import { runCiStep, type CiRunStepInput } from '../ci/capabilities';
 import { RunnerGroup } from './runner-group';
 
 const DEFAULT_STEP_TIMEOUT_MS = 12 * 60 * 1000;
@@ -41,7 +41,7 @@ type ResolvedRunnerConfig = {
 };
 
 type RunContext = Pick<
-  OutputRunStepInput,
+  CiRunStepInput,
   'provider' | 'providerData' | 'source' | 'instanceId'
 >;
 
@@ -136,7 +136,7 @@ export abstract class CIWorkflow<
         const config = resolveRunnerConfig(options);
         return step
           .do(options.name, config.workflow, (ctx) =>
-            runOutputStep(this.env, provider, {
+            runCiStep(this.env, provider, {
               ...runContext,
               label: options.name,
               attempt: ctx.attempt,

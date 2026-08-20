@@ -27,7 +27,7 @@ describe('openHealingSandbox', () => {
 
     const result = await openHealingSandbox(
       { SANDBOX: {} as never },
-      { id: 'ci-run-123', source }
+      { id: 'ci-run-123', source, inputs: [] }
     );
 
     expect(result).toBe(sandbox);
@@ -48,7 +48,10 @@ describe('openHealingSandbox', () => {
     mocks.getSandbox.mockReturnValue(sandbox);
 
     await expect(
-      openHealingSandbox({ SANDBOX: {} as never }, { id: 'ci-run-123', source })
+      openHealingSandbox(
+        { SANDBOX: {} as never },
+        { id: 'ci-run-123', source, inputs: [] }
+      )
     ).rejects.toThrow('Failed to seed healing sandbox');
     expect(sandbox.destroy).toHaveBeenCalledOnce();
   });
@@ -58,7 +61,7 @@ describe('openHealingSandbox', () => {
 
     await openHealingSandbox(
       { SANDBOX: {} as never },
-      { id: 'a'.repeat(100), source }
+      { id: 'a'.repeat(100), source, inputs: [] }
     );
 
     const id = mocks.getSandbox.mock.calls[0]![1] as string;
@@ -68,16 +71,26 @@ describe('openHealingSandbox', () => {
 });
 
 describe('seedHealingSandbox', () => {
-  it('restores the snapshot before overlaying a shallow git checkout', async () => {
+  it('restores ordered inputs before overlaying a shallow git checkout', async () => {
     const restoreBackup = vi.fn().mockResolvedValue(undefined);
     const exec = vi
       .fn()
       .mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
-    const snapshot = { id: 'backup-id', dir: '/workspace' };
+    const inputs = [
+      { id: 'source', path: '/workspace' },
+      { id: 'dependencies', path: '/workspace/node_modules' },
+    ];
 
-    await seedHealingSandbox({ restoreBackup, exec }, { source, snapshot });
+    await seedHealingSandbox({ restoreBackup, exec }, { source, inputs });
 
-    expect(restoreBackup).toHaveBeenCalledWith(snapshot);
+    expect(restoreBackup).toHaveBeenNthCalledWith(1, {
+      id: 'source',
+      dir: '/workspace',
+    });
+    expect(restoreBackup).toHaveBeenNthCalledWith(2, {
+      id: 'dependencies',
+      dir: '/workspace/node_modules',
+    });
     expect(restoreBackup.mock.invocationCallOrder[0]).toBeLessThan(
       exec.mock.invocationCallOrder[0]!
     );
@@ -97,13 +110,13 @@ describe('seedHealingSandbox', () => {
     });
   });
 
-  it('starts from an empty workspace without a snapshot', async () => {
+  it('starts from an empty workspace without inputs', async () => {
     const restoreBackup = vi.fn();
     const exec = vi
       .fn()
       .mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
 
-    await seedHealingSandbox({ restoreBackup, exec }, { source });
+    await seedHealingSandbox({ restoreBackup, exec }, { source, inputs: [] });
 
     expect(restoreBackup).not.toHaveBeenCalled();
     expect(exec.mock.calls[0]![0]).toContain(
@@ -120,6 +133,7 @@ describe('seedHealingSandbox', () => {
     await expect(
       seedHealingSandbox(sandbox, {
         source: { kind: 'archive', url: 'https://ci.test/source' },
+        inputs: [],
       })
     ).rejects.toThrow('Healing requires a git source checkout');
     expect(sandbox.exec).not.toHaveBeenCalled();
@@ -131,7 +145,10 @@ describe('seedHealingSandbox', () => {
       .mockResolvedValue({ exitCode: 128, stdout: '', stderr: 'bad revision' });
 
     await expect(
-      seedHealingSandbox({ restoreBackup: vi.fn(), exec }, { source })
+      seedHealingSandbox(
+        { restoreBackup: vi.fn(), exec },
+        { source, inputs: [] }
+      )
     ).rejects.toThrow(
       'Failed to seed healing sandbox (exit 128)\nbad revision'
     );
@@ -160,16 +177,16 @@ describe('push sandbox', () => {
   it('replaces agent-controlled git metadata in a fresh sandbox', async () => {
     const sandbox = fakeSandbox();
     mocks.getSandbox.mockReturnValue(sandbox);
-    const snapshot = { id: 'verified-backup', dir: '/workspace' };
+    const checkpoint = { id: 'verified-backup', dir: '/workspace' };
 
     await expect(
       openPushSandbox(
         { SANDBOX: {} as never },
-        { id: 'run-1', source, snapshot }
+        { id: 'run-1', source, checkpoint }
       )
     ).resolves.toBe(sandbox);
 
-    expect(sandbox.restoreBackup).toHaveBeenCalledWith(snapshot);
+    expect(sandbox.restoreBackup).toHaveBeenCalledWith(checkpoint);
     const [script, options] = sandbox.exec.mock.calls[0]!;
     expect(script).toContain("rm -rf '/workspace/.git'");
     expect(script).toContain("fetch --depth=1 origin 'abc123'");
@@ -192,7 +209,7 @@ describe('push sandbox', () => {
       {
         id: 'a'.repeat(100),
         source,
-        snapshot: { id: 'verified-backup', dir: '/workspace' },
+        checkpoint: { id: 'verified-backup', dir: '/workspace' },
       }
     );
 

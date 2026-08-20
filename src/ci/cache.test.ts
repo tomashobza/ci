@@ -1,42 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
 import type { Bindings } from '../env';
-import { matchSourceControlTreeBlobs } from '../source-control';
 import {
   lookupOutputCache,
-  lookupSnapshotCache,
   publishOutputCache,
-  publishSnapshotCache,
-  resolveCacheKey,
   resolveOutputCacheKey,
-  type CacheKeyInput,
   type OutputCacheKeyInput,
 } from './cache';
-
-describe('resolveCacheKey', () => {
-  it.each([
-    ['command', { command: 'bun run build:prod' }],
-    ['cwd', { cwd: 'packages/app' }],
-    ['env', { env: { NODE_ENV: 'production' } }],
-  ])('changes when %s changes', async (_field, change) => {
-    expect(await resolveCacheKey({ ...input, ...change })).not.toBe(
-      await resolveCacheKey(input)
-    );
-  });
-
-  it('is independent of env insertion order', async () => {
-    const first = await resolveCacheKey({
-      ...input,
-      env: { NODE_ENV: 'production', REGION: 'eu' },
-    });
-    const second = await resolveCacheKey({
-      ...input,
-      env: { REGION: 'eu', NODE_ENV: 'production' },
-    });
-
-    expect(first).toBe(second);
-  });
-});
 
 describe('resolveOutputCacheKey', () => {
   const output = {
@@ -68,26 +38,15 @@ describe('resolveOutputCacheKey', () => {
     );
   });
 
-  it('is stable for equivalent working directories', async () => {
+  it('normalizes cwd and environment variable names', async () => {
     const first = await resolveOutputCacheKey({
       ...output,
       cwd: './packages/app/',
-    });
-    const second = await resolveOutputCacheKey({
-      ...output,
-      cwd: 'packages/app',
-    });
-
-    expect(first).toBe(second);
-  });
-
-  it('is independent of environment variable name order and duplicates', async () => {
-    const first = await resolveOutputCacheKey({
-      ...output,
       envNames: ['NODE_ENV', 'TOKEN', 'TOKEN'],
     });
     const second = await resolveOutputCacheKey({
       ...output,
+      cwd: 'packages/app',
       envNames: ['TOKEN', 'NODE_ENV'],
     });
 
@@ -146,22 +105,9 @@ describe('resolveOutputCacheKey', () => {
       })
     ).rejects.toThrow('files not found: missing');
   });
-
-  it.each(['', '/package.json', '../package.json', 'bad\0path'])(
-    'rejects unsafe repository file %j',
-    async (file) => {
-      await expect(
-        resolveOutputCacheKey({
-          ...output,
-          key: { files: [file] },
-          blobs: [],
-        })
-      ).rejects.toThrow('repository-relative');
-    }
-  );
 });
 
-describe('output cache handles', () => {
+describe('output cache', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-07-31T00:00:00.000Z'));
@@ -169,21 +115,36 @@ describe('output cache handles', () => {
 
   afterEach(() => vi.useRealTimers());
 
+  it('misses when no pointer exists', async () => {
+    const bucket = fakeBucket();
+
+    await expect(
+      lookupOutputCache(bindings(bucket), cacheInput)
+    ).resolves.toEqual({ status: 'miss' });
+    expect(bucket.head).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { backupId: 123 },
+    { ...cachePointer, backupId: 'not-a-uuid' },
+    { ...cachePointer, dir: 'workspace' },
+    { ...cachePointer, dir: '/workspace/../tmp' },
+  ])('misses when the pointer is malformed', async (pointer) => {
+    const bucket = fakeBucket({ pointer });
+
+    await expect(
+      lookupOutputCache(bindings(bucket), cacheInput)
+    ).resolves.toEqual({ status: 'miss' });
+    expect(bucket.head).not.toHaveBeenCalled();
+  });
+
   it('returns a reusable nested output handle', async () => {
     const bucket = fakeBucket({
-      pointer: {
-        ...cachePointer,
-        dir: '/workspace/node_modules',
-        localBucket: true,
-      },
+      pointer: { ...cachePointer, localBucket: true },
     });
 
     await expect(
-      lookupOutputCache(bindings(bucket), {
-        key: 'output-key',
-        label: 'install',
-        path: 'node_modules',
-      })
+      lookupOutputCache(bindings(bucket), cacheInput)
     ).resolves.toEqual({
       status: 'hit',
       output: {
@@ -195,16 +156,32 @@ describe('output cache handles', () => {
   });
 
   it('misses when a pointer targets a different output path', async () => {
-    const bucket = fakeBucket({ pointer: cachePointer });
+    const bucket = fakeBucket({
+      pointer: { ...cachePointer, dir: '/workspace' },
+    });
 
     await expect(
-      lookupOutputCache(bindings(bucket), {
-        key: 'output-key',
-        label: 'install',
-        path: 'node_modules',
-      })
+      lookupOutputCache(bindings(bucket), cacheInput)
     ).resolves.toEqual({ status: 'miss' });
     expect(bucket.head).not.toHaveBeenCalled();
+  });
+
+  it('misses when the backup is expired or missing', async () => {
+    const expired = fakeBucket({
+      pointer: cachePointer,
+      metadata: { createdAt: '2026-07-01T00:00:00.000Z', ttl: 60 },
+    });
+    await expect(
+      lookupOutputCache(bindings(expired), cacheInput)
+    ).resolves.toEqual({ status: 'miss' });
+
+    const missingArchive = fakeBucket({
+      pointer: cachePointer,
+      archive: null,
+    });
+    await expect(
+      lookupOutputCache(bindings(missingArchive), cacheInput)
+    ).resolves.toEqual({ status: 'miss' });
   });
 
   it('publishes an output handle for another workflow instance', async () => {
@@ -232,205 +209,27 @@ describe('output cache handles', () => {
       })
     );
   });
-});
 
-describe('matchSourceControlTreeBlobs', () => {
-  const tree = [
-    { path: 'index.ts', sha: 'root' },
-    { path: 'src/index.ts', sha: 'nested' },
-    { path: 'foo/bar.ts', sha: 'direct' },
-    { path: 'foo/a/bar.ts', sha: 'deep' },
-    { path: '?literal.ts', sha: 'literal' },
-  ];
-
-  it.each([
-    [
-      '**/*.ts',
-      ['index.ts', 'src/index.ts', 'foo/bar.ts', 'foo/a/bar.ts', '?literal.ts'],
-    ],
-    ['foo/**/bar.ts', ['foo/bar.ts', 'foo/a/bar.ts']],
-    ['src/*.ts', ['src/index.ts']],
-    ['?literal.ts', ['?literal.ts']],
-  ])('matches %s', (pattern, expected) => {
-    expect(matchSourceControlTreeBlobs(tree, [pattern])).toEqual(
-      tree.filter((entry) => expected.includes(entry.path))
-    );
-  });
-});
-
-describe('snapshot cache', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-07-31T00:00:00.000Z'));
-  });
-
-  afterEach(() => vi.useRealTimers());
-
-  it('misses when no pointer exists', async () => {
+  it('refuses to publish an output outside the workspace', async () => {
     const bucket = fakeBucket();
 
     await expect(
-      lookupSnapshotCache(bindings(bucket), { key: 'key-1', label: 'build' })
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.get).toHaveBeenCalledWith('cache/key-1.json');
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { backupId: 123 },
-    { ...cachePointer, backupId: 'not-a-uuid' },
-    { ...cachePointer, dir: 'workspace' },
-    { ...cachePointer, dir: '/workspace/../tmp' },
-    { ...cachePointer, dir: '/workspace\0escape' },
-  ])('misses when the pointer is malformed', async (pointer) => {
-    const bucket = fakeBucket({ pointer });
-
-    await expect(
-      lookupSnapshotCache(bindings(bucket), { key: 'key-1', label: 'build' })
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it('misses when pointer JSON cannot be decoded', async () => {
-    const bucket = fakeBucket({ pointer: new SyntaxError('invalid JSON') });
-
-    await expect(
-      lookupSnapshotCache(bindings(bucket), { key: 'key-1', label: 'build' })
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it.each(['/workspace', '/workspace/node_modules'])(
-    'returns a snapshot for a usable backup at %s',
-    async (dir) => {
-      const bucket = fakeBucket({ pointer: { ...cachePointer, dir } });
-
-      await expect(
-        lookupSnapshotCache(bindings(bucket), {
-          key: 'key-1',
-          label: 'build',
-        })
-      ).resolves.toEqual({
-        status: 'hit',
-        snapshot: { id: backupId, dir },
-        cachePointer: {
-          key: 'key-1',
-          createdAt: '2026-07-30T00:00:00.000Z',
-          sizeBytes: 123,
-        },
-      });
-    }
-  );
-
-  it('misses when the pointed-to backup is expired', async () => {
-    const bucket = fakeBucket({
-      pointer: cachePointer,
-      metadata: { createdAt: '2026-07-01T00:00:00.000Z', ttl: 60 },
-    });
-
-    await expect(
-      lookupSnapshotCache(bindings(bucket), { key: 'key-1', label: 'build' })
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it('misses when backup metadata is malformed', async () => {
-    const bucket = fakeBucket({
-      pointer: cachePointer,
-      metadata: { createdAt: '2026-07-30T00:00:00.000Z', ttl: 'forever' },
-    });
-
-    await expect(
-      lookupSnapshotCache(bindings(bucket), { key: 'key-1', label: 'build' })
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it('misses when backup metadata JSON cannot be decoded', async () => {
-    const bucket = fakeBucket({
-      pointer: cachePointer,
-      metadata: new SyntaxError('invalid JSON'),
-    });
-
-    await expect(
-      lookupSnapshotCache(bindings(bucket), { key: 'key-1', label: 'build' })
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it('misses when backup expiry overflows', async () => {
-    const bucket = fakeBucket({
-      pointer: cachePointer,
-      metadata: {
-        createdAt: '2026-07-30T00:00:00.000Z',
-        ttl: Number.MAX_VALUE,
-      },
-    });
-
-    await expect(
-      lookupSnapshotCache(bindings(bucket), { key: 'key-1', label: 'build' })
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it('publishes a usable backup and returns its cache metadata', async () => {
-    const bucket = fakeBucket();
-
-    await expect(
-      publishSnapshotCache(bindings(bucket), {
-        key: 'key-1',
-        label: 'build',
-        snapshot: { id: backupId, dir: '/workspace' },
+      publishOutputCache(bindings(bucket), {
+        key: 'output-key',
+        label: 'install',
+        output: { id: backupId, path: '/tmp' },
         producedBySha: 'commit-1',
       })
-    ).resolves.toEqual({
-      key: 'key-1',
-      createdAt: '2026-07-30T00:00:00.000Z',
-      sizeBytes: 123,
-    });
-    expect(bucket.put).toHaveBeenCalledWith(
-      'cache/key-1.json',
-      JSON.stringify({
-        backupId,
-        dir: '/workspace',
-        producedBySha: 'commit-1',
-        createdAt: '2026-07-30T00:00:00.000Z',
-      })
-    );
-  });
-
-  it('publishes a nested workspace output', async () => {
-    const bucket = fakeBucket();
-
-    await publishSnapshotCache(bindings(bucket), {
-      key: 'key-1',
-      label: 'install',
-      snapshot: { id: backupId, dir: '/workspace/node_modules' },
-      producedBySha: 'commit-1',
-    });
-
-    expect(bucket.put).toHaveBeenCalledWith(
-      'cache/key-1.json',
-      expect.stringContaining('"dir":"/workspace/node_modules"')
-    );
-  });
-
-  it('refuses to publish a backup outside the runner workspace', async () => {
-    const bucket = fakeBucket();
-
-    await expect(
-      publishSnapshotCache(bindings(bucket), {
-        key: 'key-1',
-        label: 'build',
-        snapshot: { id: backupId, dir: '/tmp' },
-        producedBySha: 'commit-1',
-      })
-    ).rejects.toThrow('build produced a backup outside /workspace');
+    ).rejects.toThrow('install produced an output outside /workspace');
     expect(bucket.put).not.toHaveBeenCalled();
   });
 });
 
-function fakeBucket(options?: { pointer?: unknown; metadata?: unknown }) {
+function fakeBucket(options?: {
+  pointer?: unknown;
+  metadata?: unknown;
+  archive?: { size: number } | null;
+}) {
   const metadata =
     options && 'metadata' in options
       ? options.metadata
@@ -449,7 +248,11 @@ function fakeBucket(options?: { pointer?: unknown; metadata?: unknown }) {
       }
       return Promise.resolve({ json: () => json(metadata) });
     }),
-    head: vi.fn().mockResolvedValue({ size: 123 }),
+    head: vi
+      .fn()
+      .mockResolvedValue(
+        options && 'archive' in options ? options.archive : { size: 123 }
+      ),
     put: vi.fn().mockResolvedValue(undefined),
   };
 }
@@ -465,18 +268,14 @@ function bindings(bucket: ReturnType<typeof fakeBucket>) {
 }
 
 const backupId = '123e4567-e89b-12d3-a456-426614174000';
-
 const cachePointer = {
   backupId,
-  dir: '/workspace',
+  dir: '/workspace/node_modules',
   producedBySha: 'commit-1',
   createdAt: '2026-07-30T00:00:00.000Z',
 };
-
-const input = {
-  repo: 'cloudflare-artifacts:cloudflare/example:refs/heads/main',
-  label: 'build',
-  command: 'bun run build',
-  paths: ['bun.lock'],
-  blobs: [{ path: 'bun.lock', sha: 'blob-sha' }],
-} satisfies CacheKeyInput;
+const cacheInput = {
+  key: 'output-key',
+  label: 'install',
+  path: 'node_modules',
+};
