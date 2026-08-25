@@ -128,6 +128,9 @@ export type CiRunnerLogs = {
   stderr: string | ReadableStream<Uint8Array>;
 };
 
+export type CacheKeyResolver = () => string | Promise<string>;
+export type CacheKeyPart = string | OutputHandle | CacheKeyResolver;
+
 export type CiRunnerResult = {
   exitCode: number;
   logs: CiRunnerLogs;
@@ -138,6 +141,8 @@ export type CiRunnerResult = {
 };
 
 export type CiContext = {
+  /** Durably resolves and composes explicit cache-key material. */
+  cacheKey(name: string, ...parts: CacheKeyPart[]): Promise<string>;
   /** Starts a runner in a fresh workspace populated only by its ordered inputs. */
   runner(options: RunnerOptions): Promise<CiRunnerResult>;
 };

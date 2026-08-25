@@ -2,7 +2,7 @@
 
 ## Status
 
-Complete. Runner caching uses one string key and one ordered manifest for the complete output set.
+Complete. Runner caching uses one string key and one ordered manifest for the complete output set. Follow-up identity composition, outputless completion markers, and lazy validation are planned in [`cache-key-composition-and-completion-markers.md`](./cache-key-composition-and-completion-markers.md).
 
 ## Goal
 

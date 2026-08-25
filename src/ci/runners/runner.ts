@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { OutputHandle } from '../output';
+import type { CapturedOutput, OutputHandle } from '../output';
 
 export type RunStepInput = {
   label: string;
@@ -27,7 +27,7 @@ export type RunOutput = {
 };
 
 export type RunStepResult = RunOutput & {
-  outputs?: OutputHandle[];
+  outputs: CapturedOutput[];
 };
 
 export interface Runner {

@@ -15,6 +15,7 @@ import {
   resolveStepCacheKey,
 } from './cache';
 import {
+  identifyOutputs,
   normalizeOutputPath,
   type OutputDeclaration,
   type OutputHandle,
@@ -194,11 +195,14 @@ async function executeStep(
     inputs: input.inputs,
     outputPaths: input.outputs.map((output) => output.path),
   });
+  if (!Array.isArray(result.outputs)) {
+    throw new Error(`${input.label} did not produce its declared outputs`);
+  }
   return {
     exitCode: result.exitCode,
     logs: result.logs,
     preview: result.preview,
-    outputs: result.outputs,
+    outputs: await identifyOutputs(result.outputs, cacheKey),
     skipped: false,
     cacheHit: false,
   };

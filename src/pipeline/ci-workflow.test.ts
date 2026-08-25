@@ -179,6 +179,37 @@ class RunnerOptionsWorkflow extends CIWorkflow<CloudflareArtifacts> {
   }
 }
 
+class CacheKeyWorkflow extends CIWorkflow<CloudflareArtifacts> {
+  static override getProvider() {
+    return testProvider;
+  }
+
+  key: string | undefined;
+  duplicate = false;
+  resolver = vi.fn().mockResolvedValue('resolved-key');
+
+  protected async pipeline(
+    _event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
+    _step: WorkflowStep,
+    ci: CiContext
+  ): Promise<void> {
+    const source = {
+      id: 'source-backup',
+      path: '/workspace',
+      identity: 'source-identity',
+    };
+    this.key = await ci.cacheKey(
+      'build-v1',
+      'configuration-key',
+      source,
+      this.resolver
+    );
+    if (this.duplicate) {
+      await ci.cacheKey('build-v1', 'other-key');
+    }
+  }
+}
+
 class ArtifactsWorkflow extends CIWorkflow<CloudflareArtifacts> {
   pipeline = vi.fn<
     (
@@ -221,8 +252,20 @@ describe('CIWorkflow ci.runner', () => {
           logs: { stdout: `${label} ok`, stderr: '' },
           outputs:
             label === 'install'
-              ? [{ id: 'deps', path: '/workspace/node_modules' }]
-              : [{ id: 'dist', path: '/workspace/apps/example/dist' }],
+              ? [
+                  {
+                    id: 'deps',
+                    path: '/workspace/node_modules',
+                    identity: 'dependencies-identity',
+                  },
+                ]
+              : [
+                  {
+                    id: 'dist',
+                    path: '/workspace/apps/example/dist',
+                    identity: 'dist-identity',
+                  },
+                ],
           skipped: false,
         })
     );
@@ -264,7 +307,13 @@ describe('CIWorkflow ci.runner', () => {
         label: 'build',
         cwd: 'apps/example',
         env: { NODE_ENV: 'production' },
-        inputs: [{ id: 'deps', path: '/workspace/node_modules' }],
+        inputs: [
+          {
+            id: 'deps',
+            path: '/workspace/node_modules',
+            identity: 'dependencies-identity',
+          },
+        ],
         outputs: [{ path: 'apps/example/dist' }],
         key: 'production',
         commandTimeoutMs: 240_000,
@@ -284,7 +333,13 @@ describe('CIWorkflow ci.runner', () => {
     expect(workflow.installResult).toEqual({
       exitCode: 0,
       logs: { stdout: 'install ok', stderr: '' },
-      outputs: [{ id: 'deps', path: '/workspace/node_modules' }],
+      outputs: [
+        {
+          id: 'deps',
+          path: '/workspace/node_modules',
+          identity: 'dependencies-identity',
+        },
+      ],
       skipped: false,
     });
     expect(workflow.installResult).not.toHaveProperty('runner');
@@ -298,7 +353,13 @@ describe('CIWorkflow ci.runner', () => {
           logs: { stdout: '', stderr: '' },
           outputs:
             label === 'first'
-              ? [{ id: 'first-output', path: '/workspace' }]
+              ? [
+                  {
+                    id: 'first-output',
+                    path: '/workspace',
+                    identity: 'first-identity',
+                  },
+                ]
               : [],
           skipped: false,
         })
@@ -311,7 +372,13 @@ describe('CIWorkflow ci.runner', () => {
     await workflow.run(event, immediateWorkflowStep());
 
     expect(workflow.firstResult).toMatchObject({
-      outputs: [{ id: 'first-output', path: '/workspace' }],
+      outputs: [
+        {
+          id: 'first-output',
+          path: '/workspace',
+          identity: 'first-identity',
+        },
+      ],
       skipped: false,
     });
     expect(mocks.runCiStep).toHaveBeenNthCalledWith(
@@ -320,7 +387,13 @@ describe('CIWorkflow ci.runner', () => {
       DataflowWorkflow.getProvider(),
       expect.objectContaining({
         label: 'second',
-        inputs: [{ id: 'first-output', path: '/workspace' }],
+        inputs: [
+          {
+            id: 'first-output',
+            path: '/workspace',
+            identity: 'first-identity',
+          },
+        ],
         outputs: [],
       })
     );
@@ -375,7 +448,11 @@ describe('CIWorkflow ci.runner', () => {
   });
 
   it('records the failed runner inputs for recovery', async () => {
-    const source = { id: 'source-output', path: '/workspace' };
+    const source = {
+      id: 'source-output',
+      path: '/workspace',
+      identity: 'source-identity',
+    };
     mocks.runCiStep.mockImplementation(
       (_env, _provider, { label }: { label: string }) =>
         label === 'first'
@@ -526,6 +603,39 @@ describe('CIWorkflow ci.runner', () => {
       expect(step.do).not.toHaveBeenCalled();
     }
   );
+
+  it('durably resolves and composes cache-key parts', async () => {
+    const workflow = new CacheKeyWorkflow(
+      fromPartial<ExecutionContext>({}),
+      fromPartial<Bindings>({})
+    );
+    const step = immediateWorkflowStep();
+
+    await workflow.run(event, step);
+
+    expect(workflow.key).toMatch(/^[a-f\d]{64}$/);
+    expect(workflow.resolver).toHaveBeenCalledOnce();
+    expect(step.do).toHaveBeenCalledWith(
+      'cache key: build-v1',
+      {
+        retries: { limit: 2, delay: 30_000, backoff: 'linear' },
+        timeout: 720_000,
+      },
+      expect.any(Function)
+    );
+  });
+
+  it('rejects duplicate cache-key names', async () => {
+    const workflow = new CacheKeyWorkflow(
+      fromPartial<ExecutionContext>({}),
+      fromPartial<Bindings>({})
+    );
+    workflow.duplicate = true;
+
+    await expect(workflow.run(event, immediateWorkflowStep())).rejects.toThrow(
+      'cache key name must be unique: build-v1'
+    );
+  });
 
   it.each([
     [{ outputs: [{ path: 'dist' }] }, 'key is required with outputs'],

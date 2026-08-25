@@ -8,6 +8,7 @@ import { slugify } from '../../shared/slugify';
 import {
   isWorkspaceOutputPath,
   normalizeOutputPath,
+  type CapturedOutput,
   type OutputHandle,
 } from '../output';
 import type { RunStepInput, RunStepResult, Runner } from './runner';
@@ -76,7 +77,7 @@ export class SandboxRunner implements Runner {
       const preview = await readPreviews(sandbox);
 
       if (exitCode !== 0) {
-        return { exitCode, logs: preview, preview };
+        return { exitCode, logs: preview, preview, outputs: [] };
       }
 
       const outputs = await captureOutputs(sandbox, input, outputPaths);
@@ -124,7 +125,7 @@ async function captureOutputs(
   sandbox: ReturnType<typeof getSandbox>,
   input: Pick<RunStepInput, 'label' | 'ttlSeconds'>,
   paths: string[]
-): Promise<OutputHandle[]> {
+): Promise<CapturedOutput[]> {
   for (const path of paths) {
     // Validate all declarations before creating any backup so a missing later
     // output does not leave a partially captured result.
@@ -140,7 +141,7 @@ async function captureOutputs(
     }
   }
 
-  const outputs: OutputHandle[] = [];
+  const outputs: CapturedOutput[] = [];
   for (const [index, path] of paths.entries()) {
     // Backup creation is intentionally ordered to match output declarations.
     // eslint-disable-next-line no-await-in-loop

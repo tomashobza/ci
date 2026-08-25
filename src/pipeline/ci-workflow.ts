@@ -7,6 +7,7 @@ import {
   type WorkflowStep,
 } from 'cloudflare:workers';
 import type {
+  CacheKeyPart,
   CiContext,
   CiParams,
   CiRunnerResult,
@@ -22,6 +23,7 @@ import {
 } from '../source-control-adapter';
 import type { Bindings } from '../env';
 import { runCiStep, type CiRunStepInput } from '../ci/capabilities';
+import { composeCacheKey } from '../ci/cache-key';
 import { RunnerGroup } from './runner-group';
 
 const DEFAULT_STEP_TIMEOUT_MS = 12 * 60 * 1000;
@@ -130,6 +132,30 @@ export abstract class CIWorkflow<
       instanceId: event.instanceId,
     };
     const runners = new RunnerGroup();
+    const cacheKeyNames = new Set<string>();
+
+    const resolveCacheKey = (
+      name: string,
+      parts: CacheKeyPart[]
+    ): Promise<string> => {
+      if (!name || name.trim().length === 0) {
+        return Promise.reject(new Error('cache key name must not be empty'));
+      }
+      if (cacheKeyNames.has(name)) {
+        return Promise.reject(
+          new Error(`cache key name must be unique: ${name}`)
+        );
+      }
+      cacheKeyNames.add(name);
+      return step.do(`cache key: ${name}`, DEFAULT_STEP_CONFIG, async () => {
+        const resolved = await Promise.all(
+          parts.map((part) =>
+            typeof part === 'function' ? part() : Promise.resolve(part)
+          )
+        );
+        return composeCacheKey(name, resolved);
+      });
+    };
 
     const invoke = (options: RunnerOptions): Promise<CiRunnerResult> =>
       runners.run(options, options.inputs ?? [], () => {
@@ -158,7 +184,10 @@ export abstract class CIWorkflow<
           );
       });
 
-    return Object.freeze({ runner: invoke });
+    return Object.freeze({
+      cacheKey: (name, ...parts) => resolveCacheKey(name, parts),
+      runner: invoke,
+    });
   }
 }
 

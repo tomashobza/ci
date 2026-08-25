@@ -75,10 +75,15 @@ describe('step output cache manifest', () => {
     ).resolves.toEqual({
       status: 'hit',
       outputs: [
-        { id: distBackupId, path: '/workspace/dist' },
+        {
+          id: distBackupId,
+          path: '/workspace/dist',
+          identity: 'dist-identity',
+        },
         {
           id: typesBackupId,
           path: '/workspace/generated-types',
+          identity: 'types-identity',
           localBucket: true,
         },
       ],
@@ -102,7 +107,7 @@ describe('step output cache manifest', () => {
     ).resolves.toEqual({ status: 'miss' });
     await expect(
       lookupStepOutputCache(
-        bindings(fakeBucket({ manifest: { ...manifest, version: 2 } })),
+        bindings(fakeBucket({ manifest: { ...manifest, version: 1 } })),
         cacheInput
       )
     ).resolves.toEqual({ status: 'miss' });
@@ -153,10 +158,15 @@ describe('step output cache manifest', () => {
       key: 'step-key',
       label: 'build',
       outputs: [
-        { id: distBackupId, path: '/workspace/dist' },
+        {
+          id: distBackupId,
+          path: '/workspace/dist',
+          identity: 'dist-identity',
+        },
         {
           id: typesBackupId,
           path: '/workspace/generated-types',
+          identity: 'types-identity',
           localBucket: true,
         },
       ],
@@ -177,7 +187,13 @@ describe('step output cache manifest', () => {
       publishStepOutputCache(bindings(invalid), {
         key: 'step-key',
         label: 'build',
-        outputs: [{ id: distBackupId, path: '/tmp/dist' }],
+        outputs: [
+          {
+            id: distBackupId,
+            path: '/tmp/dist',
+            identity: 'dist-identity',
+          },
+        ],
         producedBySha: 'commit-1',
       })
     ).rejects.toThrow('build produced invalid output handles');
@@ -188,7 +204,13 @@ describe('step output cache manifest', () => {
       publishStepOutputCache(bindings(unavailable), {
         key: 'step-key',
         label: 'build',
-        outputs: [{ id: distBackupId, path: '/workspace/dist' }],
+        outputs: [
+          {
+            id: distBackupId,
+            path: '/workspace/dist',
+            identity: 'dist-identity',
+          },
+        ],
         producedBySha: 'commit-1',
       })
     ).rejects.toThrow('build produced an unreadable cached output');
@@ -241,14 +263,19 @@ function bindings(bucket: ReturnType<typeof fakeBucket>) {
 const distBackupId = '123e4567-e89b-12d3-a456-426614174000';
 const typesBackupId = '223e4567-e89b-12d3-a456-426614174000';
 const manifest = {
-  version: 1,
+  version: 2,
   producedBySha: 'commit-1',
   createdAt: '2026-07-31T00:00:00.000Z',
   outputs: [
-    { backupId: distBackupId, path: '/workspace/dist' },
+    {
+      backupId: distBackupId,
+      path: '/workspace/dist',
+      identity: 'dist-identity',
+    },
     {
       backupId: typesBackupId,
       path: '/workspace/generated-types',
+      identity: 'types-identity',
       localBucket: true,
     },
   ],

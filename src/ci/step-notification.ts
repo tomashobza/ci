@@ -9,14 +9,12 @@ export type StepExecution = {
   exitCode: number;
   logs: CiRunnerLogs;
   preview: { stdout: string; stderr: string };
-  outputs?: OutputHandle[];
+  outputs: OutputHandle[];
   skipped: boolean;
   cacheHit: boolean;
 };
 
-export type CompletedStepExecution = StepExecution & {
-  outputs: OutputHandle[];
-};
+export type CompletedStepExecution = StepExecution;
 
 export type StepResult = Pick<
   CompletedStepExecution,
@@ -56,13 +54,7 @@ export async function withStepNotification(
         `${input.label} failed with exit code ${execution.exitCode}\n=== stdout ===\n${stdout}\n=== stderr ===\n${stderr}`
       );
     }
-    if (!execution.outputs) {
-      throw new Error(`${input.label} did not produce its declared outputs`);
-    }
-    const completed = await finalize({
-      ...execution,
-      outputs: execution.outputs,
-    });
+    const completed = await finalize(execution);
     execution = completed;
 
     await input.handle?.succeed({

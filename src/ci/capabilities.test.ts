@@ -97,7 +97,21 @@ describe('runCiStep', () => {
       inputs: [source],
     });
 
-    expect(result).toMatchObject({ outputs: generated, skipped: false });
+    expect(result).toMatchObject({
+      outputs: [
+        {
+          id: 'new-dist',
+          path: '/workspace/dist',
+          identity: expect.any(String),
+        },
+        {
+          id: 'new-types',
+          path: '/workspace/generated-types',
+          identity: expect.any(String),
+        },
+      ],
+      skipped: false,
+    });
     expect(mocks.run).toHaveBeenCalledWith(
       expect.objectContaining({
         inputs: [source],
@@ -110,7 +124,7 @@ describe('runCiStep', () => {
       {
         key: 'step-key',
         label: 'build',
-        outputs: generated,
+        outputs: result.outputs,
         producedBySha: 'abc123',
       }
     );
@@ -184,7 +198,7 @@ describe('runCiStep', () => {
     });
 
     expect(first.skipped).toBe(false);
-    expect(second).toMatchObject({ outputs: generated, skipped: true });
+    expect(second).toMatchObject({ outputs: first.outputs, skipped: true });
     expect(mocks.run).toHaveBeenCalledOnce();
   });
 
@@ -269,6 +283,7 @@ describe('runCiStep', () => {
       exitCode: 1,
       logs: { stdout: '', stderr: 'token=super-secret' },
       preview: { stdout: '', stderr: 'token=super-secret' },
+      outputs: [],
     });
     const { adapter, fail } = sourceControl();
 
@@ -284,7 +299,7 @@ describe('runCiStep', () => {
 });
 
 function output(id: string, path: string): OutputHandle {
-  return { id, path };
+  return { id, path, identity: `${id}-identity` };
 }
 
 function successfulRun(outputs: OutputHandle[]) {
@@ -292,7 +307,7 @@ function successfulRun(outputs: OutputHandle[]) {
     exitCode: 0,
     logs: { stdout: 'ok', stderr: '' },
     preview: { stdout: 'ok', stderr: '' },
-    outputs,
+    outputs: outputs.map(({ identity: _identity, ...captured }) => captured),
   };
 }
 

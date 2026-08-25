@@ -18,10 +18,11 @@ describe('SandboxRunner', () => {
     await runner().run({
       ...input,
       inputs: [
-        { id: 'source', path: '/workspace' },
+        { id: 'source', path: '/workspace', identity: 'source-identity' },
         {
           id: 'dependencies',
           path: '/workspace/node_modules',
+          identity: 'dependencies-identity',
           localBucket: true,
         },
       ],
@@ -103,7 +104,9 @@ describe('SandboxRunner', () => {
 
   it.each([
     { outputPaths: ['../tmp'] },
-    { inputs: [{ id: 'unsafe', path: '/tmp' }] },
+    {
+      inputs: [{ id: 'unsafe', path: '/tmp', identity: 'unsafe-identity' }],
+    },
   ])(
     'rejects unsafe input and output paths before starting a sandbox',
     async (change) => {

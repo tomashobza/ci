@@ -5,6 +5,8 @@ export { CIWorkflow, cloudflareArtifacts, isCiRunnerFailure } from './pipeline';
 export { artifactsFilesCacheKey } from './artifacts/cache-key';
 export type { ArtifactsFilesCacheKeyInput } from './artifacts/cache-key';
 export type {
+  CacheKeyPart,
+  CacheKeyResolver,
   CiContext,
   CiParams,
   CiRunnerFailureDiagnostics,

@@ -29,20 +29,6 @@ describe('withStepNotification', () => {
     expect(handle.fail).not.toHaveBeenCalled();
   });
 
-  it('reports a successful execution without outputs as a failure', async () => {
-    const handle = notificationHandle();
-
-    await expect(
-      withStepNotification(
-        notificationInput(handle),
-        () => Promise.resolve(successfulExecution({ outputs: undefined })),
-        passthrough
-      )
-    ).rejects.toThrow('test did not produce its declared outputs');
-    expect(handle.succeed).not.toHaveBeenCalled();
-    expect(handle.fail).toHaveBeenCalledOnce();
-  });
-
   it('reports a rejected success notification as a step failure', async () => {
     const handle = notificationHandle();
     vi.mocked(handle.succeed).mockRejectedValue(new Error('completion failed'));
@@ -73,6 +59,7 @@ describe('withStepNotification', () => {
           exitCode: 1,
           logs: { stdout, stderr: '' },
           preview,
+          outputs: [],
           skipped: false,
           cacheHit: false,
         }),
@@ -106,6 +93,7 @@ describe('withStepNotification', () => {
             exitCode: 1,
             logs: { stdout, stderr: '' },
             preview: { stdout: '', stderr: 'command failed' },
+            outputs: [],
             skipped: false,
             cacheHit: false,
           }),
@@ -174,7 +162,9 @@ function successfulExecution(
     exitCode: 0,
     logs: { stdout: 'ok', stderr: '' },
     preview: { stdout: 'ok', stderr: '' },
-    outputs: [{ id: 'backup-1', path: '/workspace' }],
+    outputs: [
+      { id: 'backup-1', path: '/workspace', identity: 'source-identity' },
+    ],
     skipped: false,
     cacheHit: false,
     ...overrides,

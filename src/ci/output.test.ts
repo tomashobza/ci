@@ -1,5 +1,59 @@
 import { describe, expect, it } from 'vitest';
-import { isWorkspaceOutputPath, normalizeOutputPath } from './output';
+import {
+  identifyOutputs,
+  isWorkspaceOutputPath,
+  normalizeOutputPath,
+} from './output';
+
+describe('identifyOutputs', () => {
+  it('keeps keyed identities stable across regenerated backup IDs', async () => {
+    const first = await identifyOutputs(
+      [{ id: 'backup-1', path: '/workspace/dist' }],
+      'producer-key'
+    );
+    const second = await identifyOutputs(
+      [{ id: 'backup-2', path: '/workspace/dist' }],
+      'producer-key'
+    );
+
+    expect(first[0]!.identity).toBe(second[0]!.identity);
+  });
+
+  it('changes identities for different keys, paths, and output positions', async () => {
+    const baseline = await identifyOutputs(
+      [{ id: 'backup', path: '/workspace/dist' }],
+      'producer-key'
+    );
+    const differentKey = await identifyOutputs(
+      [{ id: 'backup', path: '/workspace/dist' }],
+      'other-key'
+    );
+    const reordered = await identifyOutputs(
+      [
+        { id: 'types', path: '/workspace/types' },
+        { id: 'backup', path: '/workspace/dist' },
+      ],
+      'producer-key'
+    );
+
+    expect(differentKey[0]!.identity).not.toBe(baseline[0]!.identity);
+    expect(reordered[0]!.identity).not.toBe(baseline[0]!.identity);
+    expect(reordered[1]!.identity).not.toBe(baseline[0]!.identity);
+  });
+
+  it('uses backup identity for outputs from an unkeyed producer', async () => {
+    const first = await identifyOutputs(
+      [{ id: 'backup-1', path: '/workspace/dist' }],
+      undefined
+    );
+    const second = await identifyOutputs(
+      [{ id: 'backup-2', path: '/workspace/dist' }],
+      undefined
+    );
+
+    expect(first[0]!.identity).not.toBe(second[0]!.identity);
+  });
+});
 
 describe('normalizeOutputPath', () => {
   it.each([

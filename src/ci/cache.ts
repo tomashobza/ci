@@ -4,6 +4,7 @@
 import { posix } from 'node:path';
 import { z } from 'zod';
 import type { Bindings } from '../env';
+import { sha256Hex } from '../shared/sha256';
 import {
   isWorkspaceOutputPath,
   normalizeOutputPath,
@@ -15,10 +16,11 @@ const BACKUP_ID =
 const manifestOutputSchema = z.object({
   backupId: z.string().regex(BACKUP_ID),
   path: z.string().refine(isWorkspaceOutputPath),
+  identity: z.string().min(1),
   localBucket: z.boolean().optional(),
 });
 const outputManifestSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
   producedBySha: z.string().min(1),
   createdAt: z.string().min(1),
   outputs: z.array(manifestOutputSchema).min(1),
@@ -123,6 +125,7 @@ export async function lookupStepOutputCache(
   const outputs = manifest.outputs.map((output) => ({
     id: output.backupId,
     path: output.path,
+    identity: output.identity,
     ...(output.localBucket === undefined
       ? {}
       : { localBucket: output.localBucket }),
@@ -140,12 +143,13 @@ export async function publishStepOutputCache(
     throw new Error(`${input.label} produced no cacheable outputs`);
   }
   const candidate = {
-    version: 1 as const,
+    version: 2 as const,
     producedBySha: input.producedBySha,
     createdAt: new Date().toISOString(),
     outputs: input.outputs.map((output) => ({
       backupId: output.id,
       path: output.path,
+      identity: output.identity,
       ...(output.localBucket === undefined
         ? {}
         : { localBucket: output.localBucket }),
@@ -283,14 +287,4 @@ function logDecision(
     result,
     ...(reason === undefined ? {} : { reason }),
   });
-}
-
-async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(input)
-  );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
 }

@@ -77,8 +77,12 @@ describe('seedHealingSandbox', () => {
       .fn()
       .mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
     const inputs = [
-      { id: 'source', path: '/workspace' },
-      { id: 'dependencies', path: '/workspace/node_modules' },
+      { id: 'source', path: '/workspace', identity: 'source-identity' },
+      {
+        id: 'dependencies',
+        path: '/workspace/node_modules',
+        identity: 'dependencies-identity',
+      },
     ];
 
     await seedHealingSandbox({ restoreBackup, exec }, { source, inputs });

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { posix } from 'node:path';
+import { sha256Hex } from '../shared/sha256';
 
 const WORKSPACE_DIR = '/workspace';
 
@@ -15,8 +16,36 @@ export type OutputHandle = {
   id: string;
   // Canonical absolute destination under /workspace.
   path: string;
+  // Stable declared lineage used for explicit downstream key composition.
+  identity: string;
   localBucket?: boolean;
 };
+
+/** Internal Sandbox result before the engine assigns semantic identity. */
+export type CapturedOutput = Omit<OutputHandle, 'identity'>;
+
+/** Assigns stable keyed identities or backup-scoped unkeyed identities. */
+export async function identifyOutputs(
+  outputs: CapturedOutput[],
+  producerKey: string | undefined
+): Promise<OutputHandle[]> {
+  return Promise.all(
+    outputs.map(async (output, index) => ({
+      ...output,
+      identity: await sha256Hex(
+        JSON.stringify({
+          version: 1,
+          producer:
+            producerKey === undefined
+              ? { type: 'backup', id: output.id }
+              : { type: 'key', key: producerKey },
+          index,
+          path: output.path,
+        })
+      ),
+    }))
+  );
+}
 
 /** Resolves a caller-facing relative output path to its canonical workspace path. */
 export function normalizeOutputPath(path: string): string {
