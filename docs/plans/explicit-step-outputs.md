@@ -2,7 +2,7 @@
 
 ## Status
 
-Complete. Explicit inputs and outputs are the only CI workflow model; the follow-up step-level cache redesign is tracked separately.
+Complete. Explicit inputs and outputs are the only CI workflow model. The per-output cache-key shape documented below was subsequently replaced by the completed step-level manifest design in [`step-level-output-cache.md`](./step-level-output-cache.md).
 
 ## Goal
 

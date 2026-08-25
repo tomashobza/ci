@@ -1,175 +1,185 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { posix } from 'node:path';
 import { z } from 'zod';
 import type { Bindings } from '../env';
-import { posix } from 'node:path';
-import type { SourceControlTreeBlob } from '../source-control';
 import {
   isWorkspaceOutputPath,
   normalizeOutputPath,
   type OutputHandle,
-  type OutputKey,
 } from './output';
 
-// Pointer to a reusable output, stored under `cache/<key>.json`.
 const BACKUP_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const cachePointerSchema = z.object({
+const manifestOutputSchema = z.object({
   backupId: z.string().regex(BACKUP_ID),
-  dir: z.string().refine(isWorkspaceOutputPath),
+  path: z.string().refine(isWorkspaceOutputPath),
   localBucket: z.boolean().optional(),
+});
+const outputManifestSchema = z.object({
+  version: z.literal(1),
   producedBySha: z.string().min(1),
   createdAt: z.string().min(1),
+  outputs: z.array(manifestOutputSchema).min(1),
 });
-
 const backupMetadataSchema = z.object({
   createdAt: z.string().min(1),
   ttl: z.number().finite().positive(),
 });
 
-export type CachePointer = z.infer<typeof cachePointerSchema>;
+export type OutputManifest = z.infer<typeof outputManifestSchema>;
 
-export type OutputCacheKeyInput = {
-  // Provider and repository namespace. Outputs may be shared across refs.
+export type StepCacheKeyInput = {
   repository: string;
   label: string;
   command: string;
   cwd?: string;
   envNames: string[];
-  path: string;
-  key: OutputKey;
-  // Required only for a file-derived key. Entries may include unrelated files.
-  blobs?: SourceControlTreeBlob[];
+  outputPaths: string[];
+  key: string;
 };
 
-export type OutputCacheLookup =
-  | { status: 'hit'; output: OutputHandle }
+export type StepOutputCacheLookup =
+  | { status: 'hit'; outputs: OutputHandle[] }
   | { status: 'miss' };
 
-export type OutputCacheInput = {
+export type StepOutputCacheInput = {
   key: string;
   label: string;
-  path: string;
+  outputPaths: string[];
 };
 
-export type PublishOutputCacheInput = Omit<OutputCacheInput, 'path'> & {
-  output: OutputHandle;
+export type PublishStepOutputCacheInput = Omit<
+  StepOutputCacheInput,
+  'outputPaths'
+> & {
+  outputs: OutputHandle[];
   producedBySha: string;
 };
 
 const CACHE_PREFIX = 'cache';
-// Layout the @cloudflare/sandbox backup store writes under BACKUP_BUCKET.
 const BACKUP_PREFIX = 'backups';
 const BACKUP_META = 'meta.json';
 const BACKUP_ARCHIVE = 'data.sqsh';
-// Matches the sandbox SDK's own restore-time TTL guard so a pointer we accept
-// here won't be rejected as expired when a consumer step restores it minutes
-// later.
 const TTL_BUFFER_MS = 60_000;
 
-/**
- * Resolves the deterministic address for one declared output from its
- * repository, stable execution parameters, and explicit value or file key.
- * Environment values are excluded so rotating credentials do not cause misses.
- */
-export async function resolveOutputCacheKey(
-  input: OutputCacheKeyInput
+/** Resolves the deterministic address for one complete runner output set. */
+export async function resolveStepCacheKey(
+  input: StepCacheKeyInput
 ): Promise<string> {
   if (!input.repository) {
-    throw new Error(
-      `output cache(${input.label}): repository must not be empty`
-    );
+    throw new Error(`cache(${input.label}): repository must not be empty`);
   }
-  const outputPath = normalizeOutputPath(input.path);
-  const execution = {
-    command: input.command,
-    cwd: normalizeCacheCwd(input.label, input.cwd),
-    envNames: [...new Set(input.envNames)].sort(),
-  };
-  const material =
-    'value' in input.key
-      ? { kind: 'value' as const, value: input.key.value }
-      : {
-          kind: 'files' as const,
-          files: resolveOutputFiles(input.label, input.key.files, input.blobs),
-        };
+  if (!input.key || input.key.trim().length === 0) {
+    throw new Error(`cache(${input.label}): key must not be empty`);
+  }
+  if (input.outputPaths.length === 0) {
+    throw new Error(`cache(${input.label}): outputs must not be empty`);
+  }
   return sha256Hex(
     JSON.stringify({
-      version: 2,
+      version: 3,
       repository: input.repository,
       label: input.label,
-      execution,
-      outputPath,
-      material,
+      execution: {
+        command: input.command,
+        cwd: normalizeCacheCwd(input.label, input.cwd),
+        envNames: [...new Set(input.envNames)].sort(),
+      },
+      outputPaths: input.outputPaths.map(normalizeOutputPath),
+      key: input.key,
     })
   );
 }
 
-function resolveOutputFiles(
-  label: string,
-  files: string[],
-  blobs: SourceControlTreeBlob[] | undefined
-): Array<{ path: string; hash: string }> {
-  const paths = normalizeOutputFilePaths(label, files);
-  if (!blobs) {
-    throw new Error(`output cache(${label}): artifact blob hashes unavailable`);
+/** Reads and validates the complete cached output set for a runner. */
+export async function lookupStepOutputCache(
+  env: Bindings,
+  input: StepOutputCacheInput
+): Promise<StepOutputCacheLookup> {
+  const expectedPaths = input.outputPaths.map(normalizeOutputPath);
+  const manifest = await readOutputManifest(env, input.key);
+  if (!manifest) {
+    logDecision(input, 'MISS', 'manifest-unavailable');
+    return { status: 'miss' };
   }
-  const hashes = new Map(blobs.map((blob) => [blob.path, blob.sha]));
-  const missing = paths.filter((path) => !hashes.has(path));
-  if (missing.length > 0) {
-    throw new Error(
-      `output cache(${label}): files not found: ${missing.join(', ')}`
+  const pathsMatch =
+    manifest.outputs.length === expectedPaths.length &&
+    manifest.outputs.every(
+      (output, index) => output.path === expectedPaths[index]
     );
+  if (!pathsMatch) {
+    logDecision(input, 'MISS', 'paths-mismatch');
+    return { status: 'miss' };
   }
-  return paths
-    .sort()
-    .map((path) => ({ path, hash: hashes.get(path) as string }));
+  const usable = await Promise.all(
+    manifest.outputs.map((output) => isBackupUsable(env, output.backupId))
+  );
+  if (usable.some((value) => !value)) {
+    logDecision(input, 'MISS', 'backup-unusable');
+    return { status: 'miss' };
+  }
+  const outputs = manifest.outputs.map((output) => ({
+    id: output.backupId,
+    path: output.path,
+    ...(output.localBucket === undefined
+      ? {}
+      : { localBucket: output.localBucket }),
+  }));
+  logDecision(input, 'HIT');
+  return { status: 'hit', outputs };
 }
 
-function normalizeCacheCwd(label: string, cwd: string | undefined): string {
-  if (!cwd) {
-    return '.';
+/** Publishes all generated output handles with one final manifest write. */
+export async function publishStepOutputCache(
+  env: Bindings,
+  input: PublishStepOutputCacheInput
+): Promise<void> {
+  if (input.outputs.length === 0) {
+    throw new Error(`${input.label} produced no cacheable outputs`);
   }
-  if (cwd.includes('\0') || posix.isAbsolute(cwd)) {
-    throw new Error(`output cache(${label}): cwd must be workspace-relative`);
+  const candidate = {
+    version: 1 as const,
+    producedBySha: input.producedBySha,
+    createdAt: new Date().toISOString(),
+    outputs: input.outputs.map((output) => ({
+      backupId: output.id,
+      path: output.path,
+      ...(output.localBucket === undefined
+        ? {}
+        : { localBucket: output.localBucket }),
+    })),
+  };
+  const parsed = outputManifestSchema.safeParse(candidate);
+  if (!parsed.success) {
+    throw new Error(`${input.label} produced invalid output handles`);
   }
-  const normalized = posix.normalize(cwd).replace(/\/+$/, '') || '.';
-  if (normalized === '..' || normalized.startsWith('../')) {
-    throw new Error(`output cache(${label}): cwd must be inside /workspace`);
+  const usable = await Promise.all(
+    parsed.data.outputs.map((output) => isBackupUsable(env, output.backupId))
+  );
+  if (usable.some((value) => !value)) {
+    throw new Error(`${input.label} produced an unreadable cached output`);
   }
-  return normalized;
+  await env.BACKUP_BUCKET.put(
+    `${CACHE_PREFIX}/${input.key}.json`,
+    JSON.stringify(parsed.data)
+  );
+  console.log('[output-cache] manifest written', {
+    label: input.label,
+    cacheKey: input.key,
+    outputs: parsed.data.outputs.map(({ backupId, path }) => ({
+      backupId,
+      path,
+    })),
+    producedBySha: input.producedBySha,
+  });
 }
 
-export function normalizeOutputFilePaths(
-  label: string,
-  files: string[]
-): string[] {
-  if (files.length === 0) {
-    throw new Error(`output cache(${label}): files must not be empty`);
-  }
-  return [...new Set(files.map((file) => normalizeRepoFile(file)))];
-}
-
-function normalizeRepoFile(path: string): string {
-  if (!path || path.includes('\0') || posix.isAbsolute(path)) {
-    throw new Error(`output cache file must be repository-relative: ${path}`);
-  }
-  const normalized = posix.normalize(path);
-  if (
-    normalized === '.' ||
-    normalized === '..' ||
-    normalized.startsWith('../')
-  ) {
-    throw new Error(`output cache file must be repository-relative: ${path}`);
-  }
-  return normalized;
-}
-
-async function readCachePointer(
+async function readOutputManifest(
   env: Bindings,
   key: string
-): Promise<CachePointer | null> {
+): Promise<OutputManifest | null> {
   const object = await env.BACKUP_BUCKET.get(`${CACHE_PREFIX}/${key}.json`);
   if (!object) {
     return null;
@@ -178,15 +188,15 @@ async function readCachePointer(
   try {
     value = await object.json<unknown>();
   } catch (error) {
-    console.log('[cache] pointer unreadable', {
+    console.log('[output-cache] manifest unreadable', {
       key,
       error: error instanceof Error ? error.message : String(error),
     });
     return null;
   }
-  const parsed = cachePointerSchema.safeParse(value);
+  const parsed = outputManifestSchema.safeParse(value);
   if (!parsed.success) {
-    console.log('[cache] pointer invalid', {
+    console.log('[output-cache] manifest invalid', {
       key,
       issues: parsed.error.issues,
     });
@@ -195,127 +205,39 @@ async function readCachePointer(
   return parsed.data;
 }
 
-async function writeCachePointer(
-  env: Bindings,
-  key: string,
-  pointer: CachePointer
-): Promise<void> {
-  await env.BACKUP_BUCKET.put(
-    `${CACHE_PREFIX}/${key}.json`,
-    JSON.stringify(pointer)
-  );
-}
-
-/** Finds a reusable handle for one declared output. */
-export async function lookupOutputCache(
-  env: Bindings,
-  input: OutputCacheInput
-): Promise<OutputCacheLookup> {
-  const expectedPath = normalizeOutputPath(input.path);
-  const pointer = await readCachePointer(env, input.key);
-  if (!pointer || pointer.dir !== expectedPath) {
-    console.log('[output-cache] decision', {
-      label: input.label,
-      cacheKey: input.key,
-      result: 'MISS',
-      reason: pointer ? 'path-mismatch' : 'pointer-missing',
-    });
-    return { status: 'miss' };
-  }
-  const metadata = await readBackupMetadata(env, pointer.backupId);
-  if (!metadata) {
-    console.log('[output-cache] decision', {
-      label: input.label,
-      cacheKey: input.key,
-      result: 'MISS',
-      reason: 'backup-unusable',
-    });
-    return { status: 'miss' };
-  }
-  console.log('[output-cache] decision', {
-    label: input.label,
-    cacheKey: input.key,
-    result: 'HIT',
-    backupId: pointer.backupId,
-  });
-  return {
-    status: 'hit',
-    output: {
-      id: pointer.backupId,
-      path: pointer.dir,
-      ...(pointer.localBucket === undefined
-        ? {}
-        : { localBucket: pointer.localBucket }),
-    },
-  };
-}
-
-/** Publishes a generated output handle for reuse by later workflow instances. */
-export async function publishOutputCache(
-  env: Bindings,
-  input: PublishOutputCacheInput
-): Promise<void> {
-  const { id, path, localBucket } = input.output;
-  if (!isWorkspaceOutputPath(path)) {
-    throw new Error(`${input.label} produced an output outside /workspace`);
-  }
-  const metadata = await readBackupMetadata(env, id);
-  if (!metadata) {
-    throw new Error(`${input.label} produced an unreadable cached output`);
-  }
-  await writeCachePointer(env, input.key, {
-    backupId: id,
-    dir: path,
-    ...(localBucket === undefined ? {} : { localBucket }),
-    producedBySha: input.producedBySha,
-    createdAt: metadata.createdAt,
-  });
-  console.log('[output-cache] pointer written', {
-    label: input.label,
-    cacheKey: input.key,
-    backupId: id,
-    path,
-    producedBySha: input.producedBySha,
-  });
-}
-
-// A pointer is only worth reusing if its backup archive still exists and is
-// within its TTL. We read the backup's own metadata (the same objects the
-// sandbox SDK checks on restore) rather than trusting the pointer, because the
-// pointer JSON has no TTL of its own and outlives a garbage-collected archive.
-async function readBackupMetadata(
+async function isBackupUsable(
   env: Bindings,
   backupId: string
-): Promise<{ createdAt: string; sizeBytes: number } | null> {
+): Promise<boolean> {
   const meta = await env.BACKUP_BUCKET.get(
     `${BACKUP_PREFIX}/${backupId}/${BACKUP_META}`
   );
   if (!meta) {
-    console.log('[cache] backup meta.json missing', { backupId });
-    return null;
+    console.log('[output-cache] backup metadata missing', { backupId });
+    return false;
   }
   let value: unknown;
   try {
     value = await meta.json<unknown>();
   } catch (error) {
-    console.log('[cache] backup metadata unreadable', {
+    console.log('[output-cache] backup metadata unreadable', {
       backupId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return null;
+    return false;
   }
   const parsed = backupMetadataSchema.safeParse(value);
   if (!parsed.success) {
-    console.log('[cache] backup metadata invalid', {
+    console.log('[output-cache] backup metadata invalid', {
       backupId,
       issues: parsed.error.issues,
     });
-    return null;
+    return false;
   }
   const { createdAt, ttl } = parsed.data;
   const expiresAt = new Date(createdAt).getTime() + ttl * 1000;
   if (!Number.isFinite(expiresAt) || Date.now() + TTL_BUFFER_MS > expiresAt) {
-    console.log('[cache] backup expired or invalid TTL', {
+    console.log('[output-cache] backup expired or invalid TTL', {
       backupId,
       createdAt,
       ttl,
@@ -324,16 +246,43 @@ async function readBackupMetadata(
         : String(expiresAt),
       now: new Date().toISOString(),
     });
-    return null;
+    return false;
   }
   const archive = await env.BACKUP_BUCKET.head(
     `${BACKUP_PREFIX}/${backupId}/${BACKUP_ARCHIVE}`
   );
   if (!archive) {
-    console.log('[cache] backup archive (data.sqsh) missing', { backupId });
-    return null;
+    console.log('[output-cache] backup archive missing', { backupId });
+    return false;
   }
-  return { createdAt, sizeBytes: archive.size };
+  return true;
+}
+
+function normalizeCacheCwd(label: string, cwd: string | undefined): string {
+  if (!cwd) {
+    return '.';
+  }
+  if (cwd.includes('\0') || posix.isAbsolute(cwd)) {
+    throw new Error(`cache(${label}): cwd must be workspace-relative`);
+  }
+  const normalized = posix.normalize(cwd).replace(/\/+$/, '') || '.';
+  if (normalized === '..' || normalized.startsWith('../')) {
+    throw new Error(`cache(${label}): cwd must be inside /workspace`);
+  }
+  return normalized;
+}
+
+function logDecision(
+  input: Pick<StepOutputCacheInput, 'key' | 'label'>,
+  result: 'HIT' | 'MISS',
+  reason?: string
+): void {
+  console.log('[output-cache] decision', {
+    label: input.label,
+    cacheKey: input.key,
+    result,
+    ...(reason === undefined ? {} : { reason }),
+  });
 }
 
 async function sha256Hex(input: string): Promise<string> {

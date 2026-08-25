@@ -1,4 +1,8 @@
-import { CIWorkflow, isCiRunnerFailure } from '@cloudflare/ci';
+import {
+  artifactsFilesCacheKey,
+  CIWorkflow,
+  isCiRunnerFailure,
+} from '@cloudflare/ci';
 import type {
   CiContext,
   CiParams,
@@ -33,9 +37,17 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
       ].join(' && '),
       env: { REVISION: event.payload.sha },
       sourceControlCredentials: true,
-      outputs: [{ path: './', key: { value: event.payload.sha } }],
+      outputs: [{ path: './' }],
+      key: event.payload.sha,
     });
     const [source] = checkout.outputs;
+
+    const dependenciesKey = await artifactsFilesCacheKey({
+      artifacts: this.env.ARTIFACTS,
+      repository: event.payload.repo,
+      revision: event.payload.sha,
+      files: ['package.json', 'package-lock.json'],
+    });
 
     let dependencies: OutputHandle;
     try {
@@ -43,12 +55,8 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
         name: 'install',
         command: 'npm ci',
         inputs: [source],
-        outputs: [
-          {
-            path: 'node_modules',
-            key: { files: ['package.json', 'package-lock.json'] },
-          },
-        ],
+        outputs: [{ path: 'node_modules' }],
+        key: dependenciesKey,
       });
       [dependencies] = install.outputs;
       const workspace = [source, dependencies];

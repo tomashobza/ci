@@ -10,30 +10,12 @@ import {
   type SourceControlEventInput,
   type SourceControlSource,
 } from '../source-control';
-import type { SourceControlTreeBlob } from '../source-control';
 import {
   mapArtifactsPushEventToCiParams,
   parseArtifactsPushEvent,
 } from './events';
 
 const SOURCE_TOKEN_TTL_SECONDS = 60 * 60;
-
-// The Artifacts binding API documents these hash-addressed methods, but the
-// currently published/generated `ArtifactsRepo` types still omit them.
-// `readCommit` yields a commit with its root tree hash and `readTree` yields one
-// level of entries carrying immutable blob hashes. Remove this shim as soon as
-// the generated types expose the documented methods.
-type ArtifactsTreeEntry = {
-  name: string;
-  mode: string;
-  hash: string;
-  type: 'blob' | 'tree' | 'commit';
-};
-type ArtifactsCommit = { treeHash: string };
-type ArtifactsRepoReader = {
-  readCommit(hash: string): Promise<ArtifactsCommit | null>;
-  readTree(hash: string): Promise<ArtifactsTreeEntry[] | null>;
-};
 
 export class CloudflareArtifactsSourceControlProvider extends SourceControlProvider<CloudflareArtifacts> {
   constructor(
@@ -73,59 +55,6 @@ export class CloudflareArtifactsSourceControlProvider extends SourceControlProvi
   async getSourceCheckout(source: SourceControlSource) {
     const { remote, token } = await this.getRepoAccess(source);
     return { kind: 'git' as const, remote, token, sha: source.sha };
-  }
-
-  /**
-   * Walks the commit tree and returns exact immutable blob hashes. Returns
-   * null when the untyped binding reads are unavailable so the runner can
-   * safely bypass its cache.
-   */
-  async listTreeBlobs(
-    source: SourceControlSource,
-    paths: string[]
-  ): Promise<SourceControlTreeBlob[] | null> {
-    const namespace = this.assertNamespace(source);
-    const repo = (await this.getRepo(
-      namespace,
-      source.repo
-    )) as unknown as ArtifactsRepoReader;
-    try {
-      const commit = await repo.readCommit(source.sha);
-      if (!commit) {
-        throw new Error(`Artifacts commit not found: ${source.sha}`);
-      }
-      const tree = await this.walkTree(repo, commit.treeHash, '');
-      const requested = new Set(paths);
-      return tree.filter((entry) => requested.has(entry.path));
-    } catch {
-      return null;
-    }
-  }
-
-  // Walk the complete tree before selecting requested files at any depth.
-  private async walkTree(
-    repo: ArtifactsRepoReader,
-    treeHash: string,
-    prefix: string
-  ): Promise<SourceControlTreeBlob[]> {
-    const entries = await repo.readTree(treeHash);
-    if (!entries) {
-      throw new Error(
-        `Artifacts tree not found: ${treeHash} at ${prefix || '/'}`
-      );
-    }
-    const children = await Promise.all(
-      entries.map((entry): Promise<SourceControlTreeBlob[]> => {
-        const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.type === 'tree') {
-          return this.walkTree(repo, entry.hash, path);
-        }
-        return Promise.resolve(
-          entry.type === 'blob' ? [{ path, sha: entry.hash }] : []
-        );
-      })
-    );
-    return children.flat();
   }
 
   /** Issues a one-hour read token as Artifacts command environment variables. */

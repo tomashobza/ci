@@ -54,12 +54,8 @@ class TestWorkflow extends CIWorkflow<CloudflareArtifacts> {
     const deps = await ci.runner({
       name: 'install',
       command: 'bun install --frozen-lockfile',
-      outputs: [
-        {
-          path: 'node_modules',
-          key: { files: ['package.json', 'bun.lock'] },
-        },
-      ],
+      outputs: [{ path: 'node_modules' }],
+      key: 'dependencies-key',
       sourceControlCredentials: true,
     });
     this.installResult = deps;
@@ -68,7 +64,8 @@ class TestWorkflow extends CIWorkflow<CloudflareArtifacts> {
       command: 'bun run build',
       cwd: 'apps/example',
       inputs: deps.outputs,
-      outputs: [{ path: 'apps/example/dist', key: { value: 'production' } }],
+      outputs: [{ path: 'apps/example/dist' }],
+      key: 'production',
       env: { NODE_ENV: 'production' },
       config: {
         retries: { limit: 1, delay: 1_000 },
@@ -95,7 +92,8 @@ class DataflowWorkflow extends CIWorkflow<CloudflareArtifacts> {
     const first = await ci.runner({
       name: 'first',
       command: 'touch first',
-      outputs: [{ path: './', key: { value: 'first-v1' } }],
+      outputs: [{ path: './' }],
+      key: 'first-v1',
     });
     this.firstResult = first;
     await ci.runner({
@@ -159,6 +157,25 @@ class ConfigurableWorkflow extends CIWorkflow<CloudflareArtifacts> {
       command: 'run configured',
       config: this.runnerConfig,
     });
+  }
+}
+
+class RunnerOptionsWorkflow extends CIWorkflow<CloudflareArtifacts> {
+  static override getProvider() {
+    return testProvider;
+  }
+
+  options: Parameters<CiContext['runner']>[0] = {
+    name: 'validation',
+    command: 'true',
+  };
+
+  protected async pipeline(
+    _event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
+    _step: WorkflowStep,
+    ci: CiContext
+  ): Promise<void> {
+    await ci.runner(this.options);
   }
 }
 
@@ -234,12 +251,8 @@ describe('CIWorkflow ci.runner', () => {
       expect.objectContaining({
         label: 'install',
         inputs: undefined,
-        outputs: [
-          {
-            path: 'node_modules',
-            key: { files: ['package.json', 'bun.lock'] },
-          },
-        ],
+        outputs: [{ path: 'node_modules' }],
+        key: 'dependencies-key',
         sourceControlCredentials: true,
       })
     );
@@ -252,7 +265,8 @@ describe('CIWorkflow ci.runner', () => {
         cwd: 'apps/example',
         env: { NODE_ENV: 'production' },
         inputs: [{ id: 'deps', path: '/workspace/node_modules' }],
-        outputs: [{ path: 'apps/example/dist', key: { value: 'production' } }],
+        outputs: [{ path: 'apps/example/dist' }],
+        key: 'production',
         commandTimeoutMs: 240_000,
         outputTtlSeconds: 604_800,
       })
@@ -512,6 +526,21 @@ describe('CIWorkflow ci.runner', () => {
       expect(step.do).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    [{ outputs: [{ path: 'dist' }] }, 'key is required with outputs'],
+    [{ key: 'orphan-key' }, 'key requires at least one output'],
+  ])('rejects invalid cache configuration', async (change, message) => {
+    const workflow = new RunnerOptionsWorkflow(
+      fromPartial<ExecutionContext>({}),
+      fromPartial<Bindings>({})
+    );
+    workflow.options = { ...workflow.options, ...change };
+    const step = immediateWorkflowStep();
+
+    await expect(workflow.run(event, step)).rejects.toThrow(message);
+    expect(step.do).not.toHaveBeenCalled();
+  });
 
   it('rejects direct runs for another repository', async () => {
     const workflow = new TestWorkflow(

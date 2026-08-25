@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export { CIWorkflow, cloudflareArtifacts, isCiRunnerFailure } from './pipeline';
+export { artifactsFilesCacheKey } from './artifacts/cache-key';
+export type { ArtifactsFilesCacheKeyInput } from './artifacts/cache-key';
 export type {
   CiContext,
   CiParams,
@@ -12,7 +14,6 @@ export type {
   CloudflareArtifactsPushEvent,
   OutputDeclaration,
   OutputHandle,
-  OutputKey,
   RunnerConfig,
   RunnerOptions,
 } from './pipeline';

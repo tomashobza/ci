@@ -2,7 +2,7 @@
 
 ## Status
 
-Planned. The explicit-step-outputs migration and legacy cleanup are complete; implementation has not started.
+Complete. Runner caching uses one string key and one ordered manifest for the complete output set.
 
 ## Goal
 

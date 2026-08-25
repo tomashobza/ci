@@ -5,13 +5,9 @@ import { posix } from 'node:path';
 
 const WORKSPACE_DIR = '/workspace';
 
-/** Caller-provided material used to identify a cached output. */
-export type OutputKey = { value: string } | { files: string[] };
-
 /** A directory a runner promises to make available after successful execution. */
 export type OutputDeclaration = {
   path: string;
-  key: OutputKey;
 };
 
 /** Serializable reference to an output that another runner can restore. */

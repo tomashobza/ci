@@ -13,8 +13,12 @@ A durable reference to one declared output that can be passed between runners.
 _Avoid_: Workspace snapshot, cache pointer, artifact
 
 **Output Key**:
-A caller-declared identity for the content of an output, reusable across repository refs when its value and the runner's stable execution parameters are unchanged.
-_Avoid_: Branch cache key, snapshot fingerprint
+A caller-declared string identifying a runner's complete output set, reusable across repository refs when it and the runner's stable execution parameters are unchanged.
+_Avoid_: Per-output key, branch cache key, snapshot fingerprint
+
+**Output Manifest**:
+An ordered collection of output handles published and reused as one runner result.
+_Avoid_: Output pointer set, partial cache result
 
 **Input**:
 An output handle consumed by a runner as part of its initial filesystem state.

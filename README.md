@@ -52,24 +52,30 @@ Each runner starts with an empty `/workspace`. Declare persistent directories as
 outputs and pass their returned handles explicitly to later runners:
 
 ```ts
+import { artifactsFilesCacheKey } from '@cloudflare/ci';
+
 const checkout = await ci.runner({
   name: 'checkout',
   command: 'git clone "$REPOSITORY_URL" .',
   env: { REPOSITORY_URL: repositoryUrl },
-  outputs: [{ path: './', key: { value: revision } }],
+  outputs: [{ path: './' }],
+  key: revision,
 });
 const [source] = checkout.outputs;
+
+const dependenciesKey = await artifactsFilesCacheKey({
+  artifacts: this.env.ARTIFACTS,
+  repository: event.payload.repo,
+  revision,
+  files: ['package.json', 'package-lock.json'],
+});
 
 const install = await ci.runner({
   name: 'install',
   command: 'npm ci',
   inputs: [source],
-  outputs: [
-    {
-      path: 'node_modules',
-      key: { files: ['package.json', 'package-lock.json'] },
-    },
-  ],
+  outputs: [{ path: 'node_modules' }],
+  key: dependenciesKey,
 });
 const [dependencies] = install.outputs;
 
@@ -82,8 +88,10 @@ await ci.runner({
 
 Input order controls overlapping restores: restore a parent output such as
 `/workspace` before a child such as `/workspace/node_modules`. A runner with no
-outputs always executes and creates no backup. A runner with outputs is skipped
-only when every declared output is reusable.
+outputs always executes and creates no backup. One string key identifies a
+runner's complete output set; a runner with outputs is skipped only when its
+whole cached manifest is reusable. Returned output handles remain independent,
+so downstream runners may consume any subset.
 
 ## Examples
 

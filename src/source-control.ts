@@ -19,8 +19,6 @@ export type SourceControlSource = {
   providerData: unknown;
 };
 
-export type SourceControlTreeBlob = { path: string; sha: string };
-
 export type SourceControlPushCredentials = {
   remote: string;
   token: string;
@@ -113,15 +111,6 @@ export abstract class SourceControlProvider<
   abstract getSourceCheckout(
     source: SourceControlSource
   ): Promise<SourceControlCheckout>;
-
-  /**
-   * Lists content hashes for exact repository-relative cache input files.
-   * Returns null when the provider cannot safely fingerprint the source.
-   */
-  abstract listTreeBlobs(
-    source: SourceControlSource,
-    paths: string[]
-  ): Promise<SourceControlTreeBlob[] | null>;
 
   /** Returns provider credentials explicitly requested by a runner. */
   abstract getStepCredentialEnv(

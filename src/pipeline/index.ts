@@ -21,7 +21,6 @@ export type {
   CloudflareArtifactsPushEvent,
   OutputDeclaration,
   OutputHandle,
-  OutputKey,
   CiWorkflowPayload,
   RunnerConfig,
   RunnerOptions,

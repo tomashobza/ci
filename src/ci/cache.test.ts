@@ -2,50 +2,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
 import type { Bindings } from '../env';
 import {
-  lookupOutputCache,
-  publishOutputCache,
-  resolveOutputCacheKey,
-  type OutputCacheKeyInput,
+  lookupStepOutputCache,
+  publishStepOutputCache,
+  resolveStepCacheKey,
+  type StepCacheKeyInput,
 } from './cache';
 
-describe('resolveOutputCacheKey', () => {
-  const output = {
+describe('resolveStepCacheKey', () => {
+  const input = {
     repository: 'cloudflare-artifacts:cloudflare/example',
-    label: 'install',
-    command: 'npm ci',
+    label: 'build',
+    command: 'npm run build',
     envNames: ['TOKEN'],
-    path: 'node_modules',
-    key: { value: 'lock-v1' },
-  } satisfies OutputCacheKeyInput;
+    outputPaths: ['dist', 'generated-types'],
+    key: 'source-key',
+  } satisfies StepCacheKeyInput;
 
-  it('is stable for equivalent output paths', async () => {
-    await expect(
-      resolveOutputCacheKey({ ...output, path: './node_modules/' })
-    ).resolves.toBe(await resolveOutputCacheKey(output));
-  });
-
-  it.each([
-    ['repository', { repository: 'cloudflare-artifacts:cloudflare/other' }],
-    ['label', { label: 'install-production' }],
-    ['command', { command: 'npm ci --omit=dev' }],
-    ['cwd', { cwd: 'packages/app' }],
-    ['environment variable names', { envNames: ['TOKEN', 'NODE_ENV'] }],
-    ['path', { path: 'vendor' }],
-    ['value', { key: { value: 'lock-v2' } }],
-  ])('changes when %s changes', async (_field, change) => {
-    expect(await resolveOutputCacheKey({ ...output, ...change })).not.toBe(
-      await resolveOutputCacheKey(output)
-    );
-  });
-
-  it('normalizes cwd and environment variable names', async () => {
-    const first = await resolveOutputCacheKey({
-      ...output,
+  it('normalizes cwd, output paths, and environment variable names', async () => {
+    const first = await resolveStepCacheKey({
+      ...input,
       cwd: './packages/app/',
       envNames: ['NODE_ENV', 'TOKEN', 'TOKEN'],
+      outputPaths: ['./dist/', 'generated-types/'],
     });
-    const second = await resolveOutputCacheKey({
-      ...output,
+    const second = await resolveStepCacheKey({
+      ...input,
       cwd: 'packages/app',
       envNames: ['TOKEN', 'NODE_ENV'],
     });
@@ -53,61 +34,32 @@ describe('resolveOutputCacheKey', () => {
     expect(first).toBe(second);
   });
 
-  it('uses exact artifact blob hashes independent of input order', async () => {
-    const first = await resolveOutputCacheKey({
-      ...output,
-      key: { files: ['package-lock.json', './package.json'] },
-      blobs: [
-        { path: 'unrelated.txt', sha: 'ignored' },
-        { path: 'package.json', sha: 'package-hash' },
-        { path: 'package-lock.json', sha: 'lock-hash' },
-      ],
-    });
-    const second = await resolveOutputCacheKey({
-      ...output,
-      key: { files: ['package.json', 'package-lock.json'] },
-      blobs: [
-        { path: 'package-lock.json', sha: 'lock-hash' },
-        { path: 'package.json', sha: 'package-hash' },
-      ],
-    });
-
-    expect(first).toBe(second);
+  it.each([
+    ['repository', { repository: 'cloudflare-artifacts:cloudflare/other' }],
+    ['label', { label: 'build-production' }],
+    ['command', { command: 'npm run build:production' }],
+    ['cwd', { cwd: 'packages/app' }],
+    ['environment names', { envNames: ['TOKEN', 'NODE_ENV'] }],
+    ['output path', { outputPaths: ['public', 'generated-types'] }],
+    ['output order', { outputPaths: ['generated-types', 'dist'] }],
+    ['caller key', { key: 'other-source-key' }],
+  ])('changes when %s changes', async (_field, change) => {
+    expect(await resolveStepCacheKey({ ...input, ...change })).not.toBe(
+      await resolveStepCacheKey(input)
+    );
   });
 
-  it('includes file paths as well as hashes', async () => {
-    const packageKey = await resolveOutputCacheKey({
-      ...output,
-      key: { files: ['package.json'] },
-      blobs: [{ path: 'package.json', sha: 'same-hash' }],
-    });
-    const lockKey = await resolveOutputCacheKey({
-      ...output,
-      key: { files: ['package-lock.json'] },
-      blobs: [{ path: 'package-lock.json', sha: 'same-hash' }],
-    });
-
-    expect(packageKey).not.toBe(lockKey);
-  });
-
-  it('rejects empty, missing, and unavailable file hashes', async () => {
+  it('rejects empty keys and output sets', async () => {
+    await expect(resolveStepCacheKey({ ...input, key: '   ' })).rejects.toThrow(
+      'key must not be empty'
+    );
     await expect(
-      resolveOutputCacheKey({ ...output, key: { files: [] }, blobs: [] })
-    ).rejects.toThrow('files must not be empty');
-    await expect(
-      resolveOutputCacheKey({ ...output, key: { files: ['missing'] } })
-    ).rejects.toThrow('artifact blob hashes unavailable');
-    await expect(
-      resolveOutputCacheKey({
-        ...output,
-        key: { files: ['missing'] },
-        blobs: [],
-      })
-    ).rejects.toThrow('files not found: missing');
+      resolveStepCacheKey({ ...input, outputPaths: [] })
+    ).rejects.toThrow('outputs must not be empty');
   });
 });
 
-describe('output cache', () => {
+describe('step output cache manifest', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-07-31T00:00:00.000Z'));
@@ -115,144 +67,163 @@ describe('output cache', () => {
 
   afterEach(() => vi.useRealTimers());
 
-  it('misses when no pointer exists', async () => {
-    const bucket = fakeBucket();
+  it('reads one manifest and returns separate ordered handles', async () => {
+    const bucket = fakeBucket({ manifest });
 
     await expect(
-      lookupOutputCache(bindings(bucket), cacheInput)
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { backupId: 123 },
-    { ...cachePointer, backupId: 'not-a-uuid' },
-    { ...cachePointer, dir: 'workspace' },
-    { ...cachePointer, dir: '/workspace/../tmp' },
-  ])('misses when the pointer is malformed', async (pointer) => {
-    const bucket = fakeBucket({ pointer });
-
-    await expect(
-      lookupOutputCache(bindings(bucket), cacheInput)
-    ).resolves.toEqual({ status: 'miss' });
-    expect(bucket.head).not.toHaveBeenCalled();
-  });
-
-  it('returns a reusable nested output handle', async () => {
-    const bucket = fakeBucket({
-      pointer: { ...cachePointer, localBucket: true },
-    });
-
-    await expect(
-      lookupOutputCache(bindings(bucket), cacheInput)
+      lookupStepOutputCache(bindings(bucket), cacheInput)
     ).resolves.toEqual({
       status: 'hit',
-      output: {
-        id: backupId,
-        path: '/workspace/node_modules',
-        localBucket: true,
-      },
+      outputs: [
+        { id: distBackupId, path: '/workspace/dist' },
+        {
+          id: typesBackupId,
+          path: '/workspace/generated-types',
+          localBucket: true,
+        },
+      ],
     });
+    expect(bucket.get).toHaveBeenCalledWith('cache/step-key.json');
+    expect(
+      bucket.get.mock.calls.filter(([key]) => key === 'cache/step-key.json')
+    ).toHaveLength(1);
+    expect(bucket.head).toHaveBeenCalledTimes(2);
   });
 
-  it('misses when a pointer targets a different output path', async () => {
+  it('misses for missing, unreadable, and malformed manifests', async () => {
+    await expect(
+      lookupStepOutputCache(bindings(fakeBucket()), cacheInput)
+    ).resolves.toEqual({ status: 'miss' });
+    await expect(
+      lookupStepOutputCache(
+        bindings(fakeBucket({ manifest: new SyntaxError('invalid JSON') })),
+        cacheInput
+      )
+    ).resolves.toEqual({ status: 'miss' });
+    await expect(
+      lookupStepOutputCache(
+        bindings(fakeBucket({ manifest: { ...manifest, version: 2 } })),
+        cacheInput
+      )
+    ).resolves.toEqual({ status: 'miss' });
+  });
+
+  it('misses when output paths or order differ', async () => {
     const bucket = fakeBucket({
-      pointer: { ...cachePointer, dir: '/workspace' },
+      manifest: {
+        ...manifest,
+        outputs: [...manifest.outputs].reverse(),
+      },
     });
 
     await expect(
-      lookupOutputCache(bindings(bucket), cacheInput)
+      lookupStepOutputCache(bindings(bucket), cacheInput)
     ).resolves.toEqual({ status: 'miss' });
     expect(bucket.head).not.toHaveBeenCalled();
   });
 
-  it('misses when the backup is expired or missing', async () => {
+  it('misses when any output backup is unavailable', async () => {
     const expired = fakeBucket({
-      pointer: cachePointer,
-      metadata: { createdAt: '2026-07-01T00:00:00.000Z', ttl: 60 },
+      manifest,
+      metadata: {
+        [typesBackupId]: {
+          createdAt: '2026-07-01T00:00:00.000Z',
+          ttl: 60,
+        },
+      },
     });
+
     await expect(
-      lookupOutputCache(bindings(expired), cacheInput)
+      lookupStepOutputCache(bindings(expired), cacheInput)
     ).resolves.toEqual({ status: 'miss' });
 
     const missingArchive = fakeBucket({
-      pointer: cachePointer,
-      archive: null,
+      manifest,
+      missingArchives: [distBackupId],
     });
     await expect(
-      lookupOutputCache(bindings(missingArchive), cacheInput)
+      lookupStepOutputCache(bindings(missingArchive), cacheInput)
     ).resolves.toEqual({ status: 'miss' });
   });
 
-  it('publishes an output handle for another workflow instance', async () => {
+  it('publishes the complete output set with one manifest write', async () => {
     const bucket = fakeBucket();
 
-    await publishOutputCache(bindings(bucket), {
-      key: 'output-key',
-      label: 'install',
-      output: {
-        id: backupId,
-        path: '/workspace/node_modules',
-        localBucket: true,
-      },
+    await publishStepOutputCache(bindings(bucket), {
+      key: 'step-key',
+      label: 'build',
+      outputs: [
+        { id: distBackupId, path: '/workspace/dist' },
+        {
+          id: typesBackupId,
+          path: '/workspace/generated-types',
+          localBucket: true,
+        },
+      ],
       producedBySha: 'commit-1',
     });
 
+    expect(bucket.put).toHaveBeenCalledOnce();
     expect(bucket.put).toHaveBeenCalledWith(
-      'cache/output-key.json',
-      JSON.stringify({
-        backupId,
-        dir: '/workspace/node_modules',
-        localBucket: true,
-        producedBySha: 'commit-1',
-        createdAt: '2026-07-30T00:00:00.000Z',
-      })
+      'cache/step-key.json',
+      JSON.stringify(manifest)
     );
+    expect(bucket.head).toHaveBeenCalledTimes(2);
   });
 
-  it('refuses to publish an output outside the workspace', async () => {
-    const bucket = fakeBucket();
-
+  it('does not publish invalid or unavailable output sets', async () => {
+    const invalid = fakeBucket();
     await expect(
-      publishOutputCache(bindings(bucket), {
-        key: 'output-key',
-        label: 'install',
-        output: { id: backupId, path: '/tmp' },
+      publishStepOutputCache(bindings(invalid), {
+        key: 'step-key',
+        label: 'build',
+        outputs: [{ id: distBackupId, path: '/tmp/dist' }],
         producedBySha: 'commit-1',
       })
-    ).rejects.toThrow('install produced an output outside /workspace');
-    expect(bucket.put).not.toHaveBeenCalled();
+    ).rejects.toThrow('build produced invalid output handles');
+    expect(invalid.put).not.toHaveBeenCalled();
+
+    const unavailable = fakeBucket({ missingArchives: [distBackupId] });
+    await expect(
+      publishStepOutputCache(bindings(unavailable), {
+        key: 'step-key',
+        label: 'build',
+        outputs: [{ id: distBackupId, path: '/workspace/dist' }],
+        producedBySha: 'commit-1',
+      })
+    ).rejects.toThrow('build produced an unreadable cached output');
+    expect(unavailable.put).not.toHaveBeenCalled();
   });
 });
 
 function fakeBucket(options?: {
-  pointer?: unknown;
-  metadata?: unknown;
-  archive?: { size: number } | null;
+  manifest?: unknown;
+  metadata?: Record<string, unknown>;
+  missingArchives?: string[];
 }) {
-  const metadata =
-    options && 'metadata' in options
-      ? options.metadata
-      : {
-          createdAt: '2026-07-30T00:00:00.000Z',
-          ttl: 30 * 24 * 60 * 60,
-        };
+  const defaultMetadata = {
+    createdAt: '2026-07-30T00:00:00.000Z',
+    ttl: 30 * 24 * 60 * 60,
+  };
   return {
     get: vi.fn().mockImplementation((key: string) => {
       if (key.startsWith('cache/')) {
         return Promise.resolve(
-          options && 'pointer' in options
-            ? { json: () => json(options.pointer) }
+          options && 'manifest' in options
+            ? { json: () => json(options.manifest) }
             : null
         );
       }
+      const backupId = key.split('/')[1]!;
+      const metadata = options?.metadata?.[backupId] ?? defaultMetadata;
       return Promise.resolve({ json: () => json(metadata) });
     }),
-    head: vi
-      .fn()
-      .mockResolvedValue(
-        options && 'archive' in options ? options.archive : { size: 123 }
-      ),
+    head: vi.fn().mockImplementation((key: string) => {
+      const backupId = key.split('/')[1]!;
+      return Promise.resolve(
+        options?.missingArchives?.includes(backupId) ? null : { size: 123 }
+      );
+    }),
     put: vi.fn().mockResolvedValue(undefined),
   };
 }
@@ -267,15 +238,23 @@ function bindings(bucket: ReturnType<typeof fakeBucket>) {
   return fromPartial<Bindings>({ BACKUP_BUCKET: bucket });
 }
 
-const backupId = '123e4567-e89b-12d3-a456-426614174000';
-const cachePointer = {
-  backupId,
-  dir: '/workspace/node_modules',
+const distBackupId = '123e4567-e89b-12d3-a456-426614174000';
+const typesBackupId = '223e4567-e89b-12d3-a456-426614174000';
+const manifest = {
+  version: 1,
   producedBySha: 'commit-1',
-  createdAt: '2026-07-30T00:00:00.000Z',
+  createdAt: '2026-07-31T00:00:00.000Z',
+  outputs: [
+    { backupId: distBackupId, path: '/workspace/dist' },
+    {
+      backupId: typesBackupId,
+      path: '/workspace/generated-types',
+      localBucket: true,
+    },
+  ],
 };
 const cacheInput = {
-  key: 'output-key',
-  label: 'install',
-  path: 'node_modules',
+  key: 'step-key',
+  label: 'build',
+  outputPaths: ['dist', 'generated-types'],
 };

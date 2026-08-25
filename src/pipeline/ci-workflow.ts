@@ -145,6 +145,7 @@ export abstract class CIWorkflow<
               commandTimeoutMs: config.commandTimeoutMs,
               inputs: options.inputs,
               outputs: options.outputs ?? [],
+              key: options.key,
               outputTtlSeconds: config.outputTtlSeconds,
               cloudflareCredentials: options.cloudflareCredentials,
               sourceControlCredentials: options.sourceControlCredentials,
@@ -167,6 +168,7 @@ export abstract class CIWorkflow<
  * the margin), and validates all values are positive.
  */
 function resolveRunnerConfig(options: RunnerOptions): ResolvedRunnerConfig {
+  assertRunnerCache(options);
   const workflow = {
     // Constructing this explicitly keeps runner-only settings out of step.do.
     retries: options.config?.retries ?? DEFAULT_STEP_CONFIG.retries,
@@ -190,6 +192,21 @@ function resolveRunnerConfig(options: RunnerOptions): ResolvedRunnerConfig {
     );
   }
   return { workflow, commandTimeoutMs, outputTtlSeconds };
+}
+
+function assertRunnerCache(options: RunnerOptions): void {
+  const hasOutputs = (options.outputs?.length ?? 0) > 0;
+  if (
+    hasOutputs &&
+    (options.key === undefined || options.key.trim().length === 0)
+  ) {
+    throw new Error(`runner(${options.name}): key is required with outputs`);
+  }
+  if (!hasOutputs && options.key !== undefined) {
+    throw new Error(
+      `runner(${options.name}): key requires at least one output`
+    );
+  }
 }
 
 function assertPositiveFinite(

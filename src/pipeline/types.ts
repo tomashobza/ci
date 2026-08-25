@@ -3,9 +3,9 @@
 
 // Shared contract between the static CI workflow and its sandbox runner.
 
-import type { OutputDeclaration, OutputHandle, OutputKey } from '../ci/output';
+import type { OutputDeclaration, OutputHandle } from '../ci/output';
 
-export type { OutputDeclaration, OutputHandle, OutputKey };
+export type { OutputDeclaration, OutputHandle };
 
 export type SourceControlProviderDefinition<
   TId extends string = string,
@@ -113,6 +113,8 @@ export type RunnerOptions = {
   inputs?: OutputHandle[];
   // Directories captured after success. A step with no outputs always executes.
   outputs?: OutputDeclaration[];
+  // Identifies the complete output set. Required exactly when outputs exist.
+  key?: string;
   config?: RunnerConfig;
   cloudflareCredentials?: boolean | { accountId: string };
   // Inject provider-specific source-control credentials into the command env.

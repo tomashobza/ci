@@ -10,12 +10,15 @@ import type {
 } from '../source-control';
 import type { SourceControlAdapter } from '../source-control-adapter';
 import {
-  lookupOutputCache,
-  normalizeOutputFilePaths,
-  publishOutputCache,
-  resolveOutputCacheKey,
+  lookupStepOutputCache,
+  publishStepOutputCache,
+  resolveStepCacheKey,
 } from './cache';
-import type { OutputDeclaration, OutputHandle, OutputKey } from './output';
+import {
+  normalizeOutputPath,
+  type OutputDeclaration,
+  type OutputHandle,
+} from './output';
 import { SandboxRunner } from './runners/sandbox';
 import {
   withStepNotification,
@@ -42,6 +45,7 @@ export type CiRunStepInput = {
   attempt?: number;
   inputs?: OutputHandle[];
   outputs: OutputDeclaration[];
+  key?: string;
   outputTtlSeconds?: number;
   cloudflareCredentials?: boolean | { accountId: string };
   sourceControlCredentials?: boolean;
@@ -57,8 +61,8 @@ type PreparedStep = {
 };
 
 /**
- * Runs one explicit-output step. Every valid output cache entry skips the
- * command; otherwise all declared outputs are regenerated and published.
+ * Runs one explicit-output step. A valid output manifest skips the command;
+ * otherwise all declared outputs are regenerated and published together.
  */
 export async function runCiStep<
   TProvider extends SourceControlProviderDefinition,
@@ -74,9 +78,7 @@ export async function runCiStep<
   });
   const sourceControlProvider = sourceControl.create(env);
   const prepared = await prepareStep(env, sourceControlProvider, input);
-  const outputKeys = await resolveStepOutputKeys(
-    sourceControlProvider,
-    prepared.source,
+  const cacheKey = await resolveConfiguredCacheKey(
     input,
     Object.keys(prepared.extraEnv)
   );
@@ -94,8 +96,8 @@ export async function runCiStep<
       command: input.command,
       sensitiveValues: Object.values(prepared.extraEnv),
     },
-    () => executeStep(env, input, prepared, outputKeys),
-    (execution) => finalizeStep(env, input, outputKeys, execution)
+    () => executeStep(env, input, prepared, cacheKey),
+    (execution) => finalizeStep(env, input, cacheKey, execution)
   );
 }
 
@@ -154,25 +156,22 @@ async function resolveStepEnv(
   return extraEnv;
 }
 
-/** Executes a step or skips it when every declared output is reusable. */
+/** Executes a step or skips it when its complete output set is reusable. */
 async function executeStep(
   env: Bindings,
   input: CiRunStepInput,
   prepared: PreparedStep,
-  outputKeys: string[]
+  cacheKey: string | undefined
 ): Promise<StepExecution> {
-  const cached = await Promise.all(
-    input.outputs.map((output, index) =>
-      lookupOutputCache(env, {
-        key: outputKeys[index]!,
+  const cached = cacheKey
+    ? await lookupStepOutputCache(env, {
+        key: cacheKey,
         label: input.label,
-        path: output.path,
+        outputPaths: input.outputs.map((output) => output.path),
       })
-    )
-  );
-  const hits = cached.filter((entry) => entry.status === 'hit');
-  if (cached.length > 0 && hits.length === cached.length) {
-    const outputs = hits.map((entry) => entry.output);
+    : { status: 'miss' as const };
+  if (cached.status === 'hit') {
+    const outputs = cached.outputs;
     const message = `cache hit: reusing ${outputs.length} output${outputs.length === 1 ? '' : 's'}`;
     return {
       exitCode: 0,
@@ -209,10 +208,10 @@ async function executeStep(
 async function finalizeStep(
   env: Bindings,
   input: CiRunStepInput,
-  outputKeys: string[],
+  cacheKey: string | undefined,
   execution: CompletedStepExecution
 ): Promise<CompletedStepExecution> {
-  if (execution.skipped) {
+  if (execution.skipped || !cacheKey) {
     return execution;
   }
   if (execution.outputs.length !== input.outputs.length) {
@@ -220,63 +219,49 @@ async function finalizeStep(
       `${input.label} produced ${execution.outputs.length} outputs; expected ${input.outputs.length}`
     );
   }
-  await Promise.all(
-    execution.outputs.map((output, index) =>
-      publishOutputCache(env, {
-        key: outputKeys[index]!,
-        label: input.label,
-        output,
-        producedBySha: input.source.sha,
-      })
+  const expectedPaths = input.outputs.map((output) => output.path);
+  if (
+    execution.outputs.some(
+      (output, index) =>
+        output.path !== normalizeOutputPath(expectedPaths[index]!)
     )
-  );
+  ) {
+    throw new Error(`${input.label} produced outputs at unexpected paths`);
+  }
+  await publishStepOutputCache(env, {
+    key: cacheKey,
+    label: input.label,
+    outputs: execution.outputs,
+    producedBySha: input.source.sha,
+  });
   return execution;
 }
 
-/** Resolves ordered output keys, fetching exact Artifacts blob hashes once. */
-async function resolveStepOutputKeys(
-  sourceControlProvider: SourceControlProvider,
-  source: SourceControlSource,
+/** Resolves one key for the complete declared output set. */
+function resolveConfiguredCacheKey(
   input: CiRunStepInput,
   envNames: string[]
-): Promise<string[]> {
-  const files = [
-    ...new Set(
-      input.outputs.flatMap((output) =>
-        isFileOutputKey(output.key)
-          ? normalizeOutputFilePaths(input.label, output.key.files)
-          : []
-      )
-    ),
-  ];
-  const blobs =
-    files.length === 0
-      ? undefined
-      : await sourceControlProvider.listTreeBlobs(source, files);
-  if (files.length > 0 && blobs === null) {
-    throw new Error(
-      `output cache(${input.label}): artifact blob hashes unavailable`
-    );
+): Promise<string | undefined> {
+  if (input.outputs.length === 0) {
+    if (input.key !== undefined) {
+      throw new Error(
+        `runner(${input.label}): key requires at least one output`
+      );
+    }
+    return Promise.resolve(undefined);
   }
-  const repository = `${input.provider}:${input.source.owner}/${input.source.repo}`;
-  return Promise.all(
-    input.outputs.map((output) =>
-      resolveOutputCacheKey({
-        repository,
-        label: input.label,
-        command: input.command,
-        cwd: input.cwd,
-        envNames,
-        path: output.path,
-        key: output.key,
-        blobs: blobs ?? undefined,
-      })
-    )
-  );
-}
-
-function isFileOutputKey(key: OutputKey): key is { files: string[] } {
-  return 'files' in key;
+  if (input.key === undefined || input.key.trim().length === 0) {
+    throw new Error(`runner(${input.label}): key is required with outputs`);
+  }
+  return resolveStepCacheKey({
+    repository: `${input.provider}:${input.source.owner}/${input.source.repo}`,
+    label: input.label,
+    command: input.command,
+    cwd: input.cwd,
+    envNames,
+    outputPaths: input.outputs.map((output) => output.path),
+    key: input.key,
+  });
 }
 
 /** Validates the runner's Cloudflare credential request. */
