@@ -1,0 +1,27 @@
+src/artifacts/cache-key.ts
+  s_21a69717618546::t_b6165055d99bee 5
+src/ci/cache-key.ts
+  s_21a69717618546::t_1ce5856eabb564 1-37
+src/ci/cache.ts
+  s_21a69717618546::t_db894b73811239 7,19,23,128,146,152
+src/ci/run-id.ts
+  s_21a69717618546::t_f55e7c9ee1730e 4
+src/pipeline/ci-workflow.test.ts
+  s_21a69717618546::t_b9b2358ffc2f4a 182-212,255-268,310-316,336-342,356-362,375-381,390-396,451-455,607-639
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "a276cbeebaa368d5dd20ac70eff8855fe33748e9",
+  "prompts": {},
+  "sessions": {
+    "s_21a69717618546": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a01eba-e7b3-7b70-838c-36a45beff098",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Tomáš Hobza <hobza.tomas@gmail.com>"
+    }
+  }
+}
