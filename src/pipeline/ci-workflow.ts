@@ -7,7 +7,6 @@ import {
   type WorkflowStep,
 } from 'cloudflare:workers';
 import type {
-  CacheKeyPart,
   CiContext,
   CiParams,
   CiRunnerResult,
@@ -23,7 +22,6 @@ import {
 } from '../source-control-adapter';
 import type { Bindings } from '../env';
 import { runCiStep, type CiRunStepInput } from '../ci/capabilities';
-import { composeCacheKey } from '../ci/cache-key';
 import { RunnerGroup } from './runner-group';
 
 const DEFAULT_STEP_TIMEOUT_MS = 12 * 60 * 1000;
@@ -132,37 +130,14 @@ export abstract class CIWorkflow<
       instanceId: event.instanceId,
     };
     const runners = new RunnerGroup();
-    const cacheKeyNames = new Set<string>();
-
-    const resolveCacheKey = (
-      name: string,
-      parts: CacheKeyPart[]
-    ): Promise<string> => {
-      if (!name || name.trim().length === 0) {
-        return Promise.reject(new Error('cache key name must not be empty'));
-      }
-      if (cacheKeyNames.has(name)) {
-        return Promise.reject(
-          new Error(`cache key name must be unique: ${name}`)
-        );
-      }
-      cacheKeyNames.add(name);
-      return step.do(`cache key: ${name}`, DEFAULT_STEP_CONFIG, async () => {
-        const resolved = await Promise.all(
-          parts.map((part) =>
-            typeof part === 'function' ? part() : Promise.resolve(part)
-          )
-        );
-        return composeCacheKey(name, resolved);
-      });
-    };
 
     const invoke = (options: RunnerOptions): Promise<CiRunnerResult> =>
       runners.run(options, options.inputs ?? [], () => {
         const config = resolveRunnerConfig(options);
         return step
-          .do(options.name, config.workflow, (ctx) =>
-            runCiStep(this.env, provider, {
+          .do(options.name, config.workflow, async (ctx) => {
+            const key = options.key ? await options.key() : undefined;
+            return runCiStep(this.env, provider, {
               ...runContext,
               label: options.name,
               attempt: ctx.attempt,
@@ -171,23 +146,20 @@ export abstract class CIWorkflow<
               commandTimeoutMs: config.commandTimeoutMs,
               inputs: options.inputs,
               outputs: options.outputs ?? [],
-              key: options.key,
+              key,
               outputTtlSeconds: config.outputTtlSeconds,
               cloudflareCredentials: options.cloudflareCredentials,
               sourceControlCredentials: options.sourceControlCredentials,
               env: options.env,
               secrets: options.secrets,
-            })
-          )
+            });
+          })
           .then((output) =>
             Object.freeze({ ...output, outputs: [...output.outputs] })
           );
       });
 
-    return Object.freeze({
-      cacheKey: (name, ...parts) => resolveCacheKey(name, parts),
-      runner: invoke,
-    });
+    return Object.freeze({ runner: invoke });
   }
 }
 
@@ -197,7 +169,6 @@ export abstract class CIWorkflow<
  * the margin), and validates all values are positive.
  */
 function resolveRunnerConfig(options: RunnerOptions): ResolvedRunnerConfig {
-  assertRunnerCache(options);
   const workflow = {
     // Constructing this explicitly keeps runner-only settings out of step.do.
     retries: options.config?.retries ?? DEFAULT_STEP_CONFIG.retries,
@@ -221,12 +192,6 @@ function resolveRunnerConfig(options: RunnerOptions): ResolvedRunnerConfig {
     );
   }
   return { workflow, commandTimeoutMs, outputTtlSeconds };
-}
-
-function assertRunnerCache(options: RunnerOptions): void {
-  if (options.key !== undefined && options.key.trim().length === 0) {
-    throw new Error(`runner(${options.name}): key must not be empty`);
-  }
 }
 
 function assertPositiveFinite(

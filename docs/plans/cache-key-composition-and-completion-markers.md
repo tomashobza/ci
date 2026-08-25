@@ -2,18 +2,18 @@
 
 ## Status
 
-In progress. Phases A and B are complete; consumer migration and documentation remain.
+Complete. Output identities, runner-local key composition, completion manifests, and lazy restore validation are implemented and documented.
 
 ## Goal
 
-Make cache dependencies explicit and composable without automatically invalidating a step for every restored input. Support keyed steps that produce no outputs, unkeyed steps that still produce transient output handles, and durable user-land cache-key resolution.
+Make cache dependencies explicit and composable without automatically invalidating a step for every restored input. Support keyed steps that produce no outputs, unkeyed steps that still produce transient output handles, and asynchronous cache-key resolution inside the runner's existing Workflow step.
 
 ## Decisions
 
 - A step cache key remains a caller-provided string.
 - Input handles are not automatically included in a step fingerprint.
 - Output handles carry a stable semantic identity that callers can explicitly compose into later keys.
-- `ci.cacheKey()` is the single composition API for strings, existing cache keys, output handles, and asynchronous key resolvers.
+- A runner key is an anonymous function returning a string or promise, invoked inside that runner's Workflow step.
 - A keyed step may produce zero outputs; its empty manifest records successful completion.
 - A step without a key always executes, even when it produces outputs.
 - Cache lookup validates the manifest but does not eagerly verify every Sandbox backup archive.
@@ -91,21 +91,18 @@ Use explicit composition instead.
 ### Dependency install
 
 ```ts
-const dependenciesKey = await ci.cacheKey('dependencies', () =>
-  artifactsFilesCacheKey({
-    artifacts: this.env.ARTIFACTS,
-    repository: event.payload.repo,
-    revision: event.payload.sha,
-    files: ['package.json', 'package-lock.json'],
-  })
-);
-
 const install = await ci.runner({
   name: 'install',
   command: 'npm ci',
   inputs: [source],
   outputs: [{ path: 'node_modules' }],
-  key: dependenciesKey,
+  key: () =>
+    artifactsFilesCacheKey({
+      artifacts: this.env.ARTIFACTS,
+      repository: event.payload.repo,
+      revision: event.payload.sha,
+      files: ['package.json', 'package-lock.json'],
+    }),
 });
 ```
 
@@ -114,75 +111,65 @@ The source handle is restored but intentionally not included in the cache key.
 ### Build depending on source and dependencies
 
 ```ts
-const buildKey = await ci.cacheKey('build-v1', source, dependencies);
-
 const build = await ci.runner({
   name: 'build',
   command: 'npm run build',
   inputs: [source, dependencies],
   outputs: [{ path: 'dist' }],
-  key: buildKey,
+  key: () =>
+    JSON.stringify({
+      version: 'build-v1',
+      source: source.identity,
+      dependencies: dependencies.identity,
+    }),
 });
 ```
 
 ### Combining existing strings
 
 ```ts
-const deployKey = await ci.cacheKey(
-  'deploy-v1',
-  buildKey,
-  deploymentConfigurationKey
-);
+const deploy = await ci.runner({
+  name: 'deploy',
+  command: 'deploy',
+  key: () =>
+    JSON.stringify({
+      version: 'deploy-v1',
+      build: buildKey,
+      configuration: deploymentConfigurationKey,
+    }),
+});
 ```
 
 Strings are treated as explicit key material. Output handles contribute only their opaque `identity`, never their random backup ID.
 
-## `ci.cacheKey()` API
+## Runner Key API
 
-Proposed public types:
+Public type:
 
 ```ts
-type CacheKeyResolver = () => string | Promise<string>;
-type CacheKeyPart = string | OutputHandle | CacheKeyResolver;
+type RunnerCacheKey = () => string | Promise<string>;
 
-type CiContext = {
-  cacheKey(name: string, ...parts: CacheKeyPart[]): Promise<string>;
-  runner(options: RunnerOptions): Promise<CiRunnerResult>;
+type RunnerOptions = {
+  // ...
+  key?: RunnerCacheKey;
 };
 ```
 
 Behavior:
 
-1. Validate a non-empty deterministic `name`.
-2. Create a native Workflow step named with a reserved prefix such as `cache key: ${name}`.
-3. Resolve callback parts inside that Workflow step.
-4. Convert strings to typed string parts and output handles to typed identity parts.
-5. Preserve part order.
-6. Hash a canonical, versioned representation containing the name and resolved parts.
-7. Return the resulting string to user pipeline code.
+1. Absence of `key` disables cross-run caching for the step.
+2. The engine invokes the anonymous key function inside the runner's existing Workflow step before cache lookup.
+3. The function returns the complete caller-controlled string material.
+4. Callers compose output dependencies explicitly through `OutputHandle.identity` fields.
+5. Generic runner orchestration combines the resolved string with runner name, command, cwd, environment names, and ordered output paths, then hashes the canonical value.
 
-Example canonical value:
+A direct revision remains concise:
 
 ```ts
-{
-  version: 1,
-  name: 'build-v1',
-  parts: [
-    { type: 'output', identity: 'source-identity' },
-    { type: 'output', identity: 'dependencies-identity' },
-    { type: 'string', value: 'configuration-v2' },
-  ],
-}
+key: () => revision,
 ```
 
-The name serves two purposes:
-
-- deterministic Workflow step identity
-- domain separation in the resulting hash
-
-Cache-key names must be unique within one pipeline execution. Reusing a name for different parts would refer to the same durable Workflow step and is invalid pipeline authoring.
-
-Resolver failures are durable Workflow-step failures, not command failures, and therefore do not become `CiRunnerFailure` or trigger self-healing.
+A resolver failure fails the enclosing runner Workflow step before cache lookup or command execution. It therefore follows normal runner failure handling, including `CiRunnerFailure` wrapping.
 
 ## Step Cache Modes
 
@@ -219,7 +206,7 @@ const result = await ci.runner({
   name: 'build',
   command: 'npm run build',
   outputs: [{ path: 'dist' }],
-  key: buildKey,
+  key: () => buildKey,
 });
 ```
 
@@ -232,7 +219,7 @@ const result = await ci.runner({
 const result = await ci.runner({
   name: 'integration-check',
   command: 'npm run integration',
-  key: integrationKey,
+  key: () => integrationKey,
 });
 ```
 
@@ -248,7 +235,7 @@ An empty completion manifest has no Sandbox backup metadata from which to infer 
 
 ```ts
 {
-  version: 2,
+  version: 3,
   producedBySha: '...',
   createdAt: '...',
   ttlSeconds: 2_592_000,
@@ -301,7 +288,7 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 - Derive stable identities for keyed outputs.
 - Derive backup-based identities for unkeyed outputs.
 - Add canonical key-part hashing.
-- Add durable `ci.cacheKey(name, ...parts)`.
+- Add anonymous string-or-promise runner key resolvers.
 - Update workflow and failure serialization tests.
 
 ### Phase B: Cache modes and lazy manifests — complete
@@ -314,9 +301,9 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 - Let Sandbox restore report unavailable backups.
 - Update cache and orchestration tests.
 
-### Phase C: Consumers and documentation
+### Phase C: Consumers and documentation — complete
 
-- Wrap Artifacts file-key resolution with `ci.cacheKey()` in examples.
+- Resolve Artifacts file keys directly through anonymous runner key functions in examples.
 - Compose source/dependency identities for example build keys where useful.
 - Update README and API exports.
 - Update the step-level cache plan and ADR consequences.
@@ -330,14 +317,13 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 - Unkeyed regenerated outputs receive different identities.
 - Manifest hits preserve ordered identities.
 
-### `ci.cacheKey()`
+### Runner key resolvers
 
-- Hashes strings and existing cache-key strings.
-- Hashes output identities without backup IDs.
-- Preserves part order.
-- Resolves callbacks inside a native Workflow step.
-- Resolver failures are durable Workflow failures.
-- Duplicate or empty names are rejected or documented as invalid authoring.
+- Return a string or promise from an anonymous function.
+- Execute inside the enclosing runner Workflow step.
+- Compose output identities explicitly without backup IDs.
+- Resolver failures follow runner failure handling.
+- Blank resolved strings are rejected by runner orchestration.
 
 ### Cache modes
 

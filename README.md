@@ -59,23 +59,22 @@ const checkout = await ci.runner({
   command: 'git clone "$REPOSITORY_URL" .',
   env: { REPOSITORY_URL: repositoryUrl },
   outputs: [{ path: './' }],
-  key: revision,
+  key: () => revision,
 });
 const [source] = checkout.outputs;
-
-const dependenciesKey = await artifactsFilesCacheKey({
-  artifacts: this.env.ARTIFACTS,
-  repository: event.payload.repo,
-  revision,
-  files: ['package.json', 'package-lock.json'],
-});
 
 const install = await ci.runner({
   name: 'install',
   command: 'npm ci',
   inputs: [source],
   outputs: [{ path: 'node_modules' }],
-  key: dependenciesKey,
+  key: () =>
+    artifactsFilesCacheKey({
+      artifacts: this.env.ARTIFACTS,
+      repository: event.payload.repo,
+      revision,
+      files: ['package.json', 'package-lock.json'],
+    }),
 });
 const [dependencies] = install.outputs;
 
@@ -87,11 +86,48 @@ await ci.runner({
 ```
 
 Input order controls overlapping restores: restore a parent output such as
-`/workspace` before a child such as `/workspace/node_modules`. A runner with no
-outputs always executes and creates no backup. One string key identifies a
-runner's complete output set; a runner with outputs is skipped only when its
-whole cached manifest is reusable. Returned output handles remain independent,
-so downstream runners may consume any subset.
+`/workspace` before a child such as `/workspace/node_modules`. One resolved
+string key identifies a runner's complete successful result. Returned output
+handles remain independent, so downstream runners may consume any subset.
+
+## Cache keys
+
+A runner key is an anonymous function returning a string or promise. The engine
+invokes it inside that runner's existing Workflow step before cache lookup.
+Compose output identities explicitly in the returned string when they should
+invalidate the cache:
+
+```ts
+const build = await ci.runner({
+  name: 'build',
+  command: 'npm run build',
+  inputs: [source, dependencies],
+  outputs: [{ path: 'dist' }],
+  key: () =>
+    JSON.stringify({
+      version: 'build-v1',
+      source: source.identity,
+      dependencies: dependencies.identity,
+      mode: 'production',
+    }),
+});
+```
+
+Output handles contribute their stable semantic identity rather than their
+random backup ID. This lets callers choose which restored inputs invalidate a
+cache without automatically coupling the key to every input.
+
+A runner's `key` controls whether its successful result is reusable:
+
+- no key and no outputs: always execute; persist nothing
+- no key with outputs: always execute; return restorable handles without a manifest
+- key with outputs: reuse or publish the complete ordered output manifest
+- key without outputs: reuse or publish an empty completion manifest
+
+Manifest lookup validates its schema, ordered paths, and TTL with one R2 read.
+Backup existence and expiration are checked lazily by Sandbox when a downstream
+runner restores a handle. Cache-hit logs are synthetic and do not replay the
+original command output.
 
 ## Examples
 

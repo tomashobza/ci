@@ -9,8 +9,6 @@ export type {
   CiRunnerFailureDiagnostics,
 } from './failures';
 export type {
-  CacheKeyPart,
-  CacheKeyResolver,
   CiContext,
   CiParams,
   CiProvider,
@@ -24,6 +22,7 @@ export type {
   OutputDeclaration,
   OutputHandle,
   CiWorkflowPayload,
+  RunnerCacheKey,
   RunnerConfig,
   RunnerOptions,
   SourceControlProviderDefinition,

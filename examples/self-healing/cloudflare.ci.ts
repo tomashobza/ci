@@ -38,16 +38,9 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
       env: { REVISION: event.payload.sha },
       sourceControlCredentials: true,
       outputs: [{ path: './' }],
-      key: event.payload.sha,
+      key: () => event.payload.sha,
     });
     const [source] = checkout.outputs;
-
-    const dependenciesKey = await artifactsFilesCacheKey({
-      artifacts: this.env.ARTIFACTS,
-      repository: event.payload.repo,
-      revision: event.payload.sha,
-      files: ['package.json', 'package-lock.json'],
-    });
 
     let dependencies: OutputHandle;
     try {
@@ -56,7 +49,13 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
         command: 'npm ci',
         inputs: [source],
         outputs: [{ path: 'node_modules' }],
-        key: dependenciesKey,
+        key: () =>
+          artifactsFilesCacheKey({
+            artifacts: this.env.ARTIFACTS,
+            repository: event.payload.repo,
+            revision: event.payload.sha,
+            files: ['package.json', 'package-lock.json'],
+          }),
       });
       [dependencies] = install.outputs;
       const workspace = [source, dependencies];

@@ -103,6 +103,8 @@ export type RunnerConfig = StepConfig & {
   outputRetentionSeconds?: number;
 };
 
+export type RunnerCacheKey = () => string | Promise<string>;
+
 export type RunnerOptions = {
   // Names identify durable Workflow steps and must be deterministic.
   name: string;
@@ -113,8 +115,8 @@ export type RunnerOptions = {
   inputs?: OutputHandle[];
   // Directories captured after success; may be empty for a completion-only step.
   outputs?: OutputDeclaration[];
-  // Enables cross-run reuse of this step's successful result and output set.
-  key?: string;
+  // Enables cross-run reuse. Resolver functions run inside this Workflow step.
+  key?: RunnerCacheKey;
   config?: RunnerConfig;
   cloudflareCredentials?: boolean | { accountId: string };
   // Inject provider-specific source-control credentials into the command env.
@@ -128,9 +130,6 @@ export type CiRunnerLogs = {
   stderr: string | ReadableStream<Uint8Array>;
 };
 
-export type CacheKeyResolver = () => string | Promise<string>;
-export type CacheKeyPart = string | OutputHandle | CacheKeyResolver;
-
 export type CiRunnerResult = {
   exitCode: number;
   logs: CiRunnerLogs;
@@ -141,8 +140,6 @@ export type CiRunnerResult = {
 };
 
 export type CiContext = {
-  /** Durably resolves and composes explicit cache-key material. */
-  cacheKey(name: string, ...parts: CacheKeyPart[]): Promise<string>;
   /** Starts a runner in a fresh workspace populated only by its ordered inputs. */
   runner(options: RunnerOptions): Promise<CiRunnerResult>;
 };

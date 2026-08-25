@@ -55,7 +55,7 @@ class TestWorkflow extends CIWorkflow<CloudflareArtifacts> {
       name: 'install',
       command: 'bun install --frozen-lockfile',
       outputs: [{ path: 'node_modules' }],
-      key: 'dependencies-key',
+      key: () => 'dependencies-key',
       sourceControlCredentials: true,
     });
     this.installResult = deps;
@@ -65,7 +65,7 @@ class TestWorkflow extends CIWorkflow<CloudflareArtifacts> {
       cwd: 'apps/example',
       inputs: deps.outputs,
       outputs: [{ path: 'apps/example/dist' }],
-      key: 'production',
+      key: () => 'production',
       env: { NODE_ENV: 'production' },
       config: {
         retries: { limit: 1, delay: 1_000 },
@@ -93,7 +93,7 @@ class DataflowWorkflow extends CIWorkflow<CloudflareArtifacts> {
       name: 'first',
       command: 'touch first',
       outputs: [{ path: './' }],
-      key: 'first-v1',
+      key: () => 'first-v1',
     });
     this.firstResult = first;
     await ci.runner({
@@ -160,32 +160,11 @@ class ConfigurableWorkflow extends CIWorkflow<CloudflareArtifacts> {
   }
 }
 
-class RunnerOptionsWorkflow extends CIWorkflow<CloudflareArtifacts> {
-  static override getProvider() {
-    return testProvider;
-  }
-
-  options: Parameters<CiContext['runner']>[0] = {
-    name: 'validation',
-    command: 'true',
-  };
-
-  protected async pipeline(
-    _event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
-    _step: WorkflowStep,
-    ci: CiContext
-  ): Promise<void> {
-    await ci.runner(this.options);
-  }
-}
-
 class CacheKeyWorkflow extends CIWorkflow<CloudflareArtifacts> {
   static override getProvider() {
     return testProvider;
   }
 
-  key: string | undefined;
-  duplicate = false;
   resolver = vi.fn().mockResolvedValue('resolved-key');
 
   protected async pipeline(
@@ -198,15 +177,18 @@ class CacheKeyWorkflow extends CIWorkflow<CloudflareArtifacts> {
       path: '/workspace',
       identity: 'source-identity',
     };
-    this.key = await ci.cacheKey(
-      'build-v1',
-      'configuration-key',
-      source,
-      this.resolver
-    );
-    if (this.duplicate) {
-      await ci.cacheKey('build-v1', 'other-key');
-    }
+    await ci.runner({
+      name: 'cache-key-runner',
+      command: 'true',
+      outputs: [{ path: 'dist' }],
+      key: async () =>
+        JSON.stringify({
+          version: 'build-v1',
+          configuration: 'configuration-key',
+          source: source.identity,
+          resolved: await this.resolver(),
+        }),
+    });
   }
 }
 
@@ -604,7 +586,8 @@ describe('CIWorkflow ci.runner', () => {
     }
   );
 
-  it('durably resolves and composes cache-key parts', async () => {
+  it('resolves an anonymous cache-key function inside the runner step', async () => {
+    mocks.runCiStep.mockResolvedValue(successfulStep());
     const workflow = new CacheKeyWorkflow(
       fromPartial<ExecutionContext>({}),
       fromPartial<Bindings>({})
@@ -613,42 +596,47 @@ describe('CIWorkflow ci.runner', () => {
 
     await workflow.run(event, step);
 
-    expect(workflow.key).toMatch(/^[a-f\d]{64}$/);
     expect(workflow.resolver).toHaveBeenCalledOnce();
+    expect(step.do).toHaveBeenCalledOnce();
     expect(step.do).toHaveBeenCalledWith(
-      'cache key: build-v1',
+      'cache-key-runner',
       {
         retries: { limit: 2, delay: 30_000, backoff: 'linear' },
         timeout: 720_000,
       },
       expect.any(Function)
     );
+    expect(mocks.runCiStep).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        key: JSON.stringify({
+          version: 'build-v1',
+          configuration: 'configuration-key',
+          source: 'source-identity',
+          resolved: 'resolved-key',
+        }),
+      })
+    );
   });
 
-  it('rejects duplicate cache-key names', async () => {
+  it('reports cache-key resolver failures as runner failures', async () => {
     const workflow = new CacheKeyWorkflow(
       fromPartial<ExecutionContext>({}),
       fromPartial<Bindings>({})
     );
-    workflow.duplicate = true;
+    workflow.resolver.mockRejectedValue(new Error('Artifacts unavailable'));
 
-    await expect(workflow.run(event, immediateWorkflowStep())).rejects.toThrow(
-      'cache key name must be unique: build-v1'
-    );
-  });
+    const failure = await workflow
+      .run(event, immediateWorkflowStep())
+      .catch((error) => error);
 
-  it('rejects a blank configured cache key', async () => {
-    const workflow = new RunnerOptionsWorkflow(
-      fromPartial<ExecutionContext>({}),
-      fromPartial<Bindings>({})
-    );
-    workflow.options = { ...workflow.options, key: '   ' };
-    const step = immediateWorkflowStep();
-
-    await expect(workflow.run(event, step)).rejects.toThrow(
-      'key must not be empty'
-    );
-    expect(step.do).not.toHaveBeenCalled();
+    expect(failure).toBeInstanceOf(CiRunnerFailure);
+    expect(failure).toMatchObject({
+      runner: { name: 'cache-key-runner', command: 'true' },
+      output: 'Artifacts unavailable',
+    });
+    expect(mocks.runCiStep).not.toHaveBeenCalled();
   });
 
   it('rejects direct runs for another repository', async () => {

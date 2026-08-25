@@ -2,7 +2,7 @@
 
 ## Status
 
-Complete. Runner caching uses one string key and one ordered manifest for the complete output set. Follow-up identity composition, outputless completion markers, and lazy validation are planned in [`cache-key-composition-and-completion-markers.md`](./cache-key-composition-and-completion-markers.md).
+Complete. Runner caching uses one string key and one ordered manifest for the complete output set. Follow-up identity composition, outputless completion markers, and lazy validation are completed in [`cache-key-composition-and-completion-markers.md`](./cache-key-composition-and-completion-markers.md).
 
 ## Goal
 
@@ -30,7 +30,7 @@ const install = await ci.runner({
   command: 'npm ci',
   inputs: [source],
   outputs: [{ path: 'node_modules' }],
-  key: dependenciesKey,
+  key: () => dependenciesKey,
 });
 ```
 
@@ -41,11 +41,11 @@ const clone = await ci.runner({
   name: 'clone',
   command: 'git clone ...',
   outputs: [{ path: './' }],
-  key: event.payload.sha,
+  key: () => event.payload.sha,
 });
 ```
 
-The public runner no longer accepts `{ value } | { files }`. Its cache key is always a string.
+The public runner no longer accepts `{ value } | { files }`. Its anonymous key resolver always resolves to a string inside the runner Workflow step.
 
 ## Validation
 
@@ -171,32 +171,34 @@ The helper:
 6. Hashes canonical `path:blobHash` entries.
 7. Returns a SHA-256 string.
 
-This moves Artifacts-specific traversal out of generic runner orchestration. Other source providers can expose their own helpers while every runner continues to accept only a string key.
+This moves Artifacts-specific traversal out of generic runner orchestration. Other source providers can expose their own helpers while generic runner orchestration continues to receive only the resolved string.
 
 After the legacy snapshot cache is removed, delete the generic source-provider `listTreeBlobs` cache hook if it has no remaining consumers.
 
 ## Workflow Durability
 
-Calling the helper directly performs read-only network work in pipeline code. Reads at an immutable revision are deterministic and safe to repeat, but are not independently persisted as a Workflow step.
-
-Callers that want retry and persistence around key resolution can use the native Workflow step:
+The follow-up design places asynchronous key resolution inside the runner's existing Workflow step. Callers provide an anonymous runner key resolver rather than creating a separate native step:
 
 ```ts
-const dependenciesKey = await step.do('dependencies cache key', () =>
-  artifactsFilesCacheKey({
-    artifacts: this.env.ARTIFACTS,
-    repository: event.payload.repo,
-    revision: event.payload.sha,
-    files: ['package.json', 'package-lock.json'],
-  })
-);
+await ci.runner({
+  name: 'install',
+  command: 'npm ci',
+  outputs: [{ path: 'node_modules' }],
+  key: () =>
+    artifactsFilesCacheKey({
+      artifacts: this.env.ARTIFACTS,
+      repository: event.payload.repo,
+      revision: event.payload.sha,
+      files: ['package.json', 'package-lock.json'],
+    }),
+});
 ```
 
-Direct invocation should remain the concise documented default unless operational experience shows that durable key-resolution steps are necessary.
+Runner retries repeat key resolution, and resolver failures follow normal runner failure handling.
 
 ## Migration and Cleanup
 
-- Replace `OutputDeclaration.key` with `RunnerOptions.key?: string`.
+- Replace `OutputDeclaration.key` with a string-or-resolver `RunnerOptions.key`.
 - Simplify output declarations to path-only objects.
 - Replace per-output pointer lookup/publication with one manifest lookup/publication.
 - Remove partial-hit orchestration and terminology.
