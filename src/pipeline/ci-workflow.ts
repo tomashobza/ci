@@ -224,17 +224,8 @@ function resolveRunnerConfig(options: RunnerOptions): ResolvedRunnerConfig {
 }
 
 function assertRunnerCache(options: RunnerOptions): void {
-  const hasOutputs = (options.outputs?.length ?? 0) > 0;
-  if (
-    hasOutputs &&
-    (options.key === undefined || options.key.trim().length === 0)
-  ) {
-    throw new Error(`runner(${options.name}): key is required with outputs`);
-  }
-  if (!hasOutputs && options.key !== undefined) {
-    throw new Error(
-      `runner(${options.name}): key requires at least one output`
-    );
+  if (options.key !== undefined && options.key.trim().length === 0) {
+    throw new Error(`runner(${options.name}): key must not be empty`);
   }
 }
 

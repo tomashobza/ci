@@ -173,7 +173,10 @@ async function executeStep(
     : { status: 'miss' as const };
   if (cached.status === 'hit') {
     const outputs = cached.outputs;
-    const message = `cache hit: reusing ${outputs.length} output${outputs.length === 1 ? '' : 's'}`;
+    const message =
+      outputs.length === 0
+        ? 'cache hit: step skipped'
+        : `cache hit: reusing ${outputs.length} output${outputs.length === 1 ? '' : 's'}`;
     return {
       exitCode: 0,
       logs: { stdout: message, stderr: '' },
@@ -237,6 +240,7 @@ async function finalizeStep(
     label: input.label,
     outputs: execution.outputs,
     producedBySha: input.source.sha,
+    ttlSeconds: input.outputTtlSeconds ?? DEFAULT_OUTPUT_TTL_SECONDS,
   });
   return execution;
 }
@@ -246,16 +250,11 @@ function resolveConfiguredCacheKey(
   input: CiRunStepInput,
   envNames: string[]
 ): Promise<string | undefined> {
-  if (input.outputs.length === 0) {
-    if (input.key !== undefined) {
-      throw new Error(
-        `runner(${input.label}): key requires at least one output`
-      );
-    }
+  if (input.key === undefined) {
     return Promise.resolve(undefined);
   }
-  if (input.key === undefined || input.key.trim().length === 0) {
-    throw new Error(`runner(${input.label}): key is required with outputs`);
+  if (input.key.trim().length === 0) {
+    throw new Error(`runner(${input.label}): key must not be empty`);
   }
   return resolveStepCacheKey({
     repository: `${input.provider}:${input.source.owner}/${input.source.repo}`,

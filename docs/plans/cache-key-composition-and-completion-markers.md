@@ -2,7 +2,7 @@
 
 ## Status
 
-In progress. Phase A is complete; cache modes and lazy manifest validation remain.
+In progress. Phases A and B are complete; consumer migration and documentation remain.
 
 ## Goal
 
@@ -304,7 +304,7 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 - Add durable `ci.cacheKey(name, ...parts)`.
 - Update workflow and failure serialization tests.
 
-### Phase B: Cache modes and lazy manifests
+### Phase B: Cache modes and lazy manifests — complete
 
 - Permit keys on steps without outputs.
 - Permit outputs without keys.

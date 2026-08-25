@@ -20,14 +20,11 @@ const manifestOutputSchema = z.object({
   localBucket: z.boolean().optional(),
 });
 const outputManifestSchema = z.object({
-  version: z.literal(2),
+  version: z.literal(3),
   producedBySha: z.string().min(1),
   createdAt: z.string().min(1),
-  outputs: z.array(manifestOutputSchema).min(1),
-});
-const backupMetadataSchema = z.object({
-  createdAt: z.string().min(1),
-  ttl: z.number().finite().positive(),
+  ttlSeconds: z.number().finite().positive(),
+  outputs: z.array(manifestOutputSchema),
 });
 
 export type OutputManifest = z.infer<typeof outputManifestSchema>;
@@ -58,12 +55,10 @@ export type PublishStepOutputCacheInput = Omit<
 > & {
   outputs: OutputHandle[];
   producedBySha: string;
+  ttlSeconds: number;
 };
 
 const CACHE_PREFIX = 'cache';
-const BACKUP_PREFIX = 'backups';
-const BACKUP_META = 'meta.json';
-const BACKUP_ARCHIVE = 'data.sqsh';
 const TTL_BUFFER_MS = 60_000;
 
 /** Resolves the deterministic address for one complete runner output set. */
@@ -75,9 +70,6 @@ export async function resolveStepCacheKey(
   }
   if (!input.key || input.key.trim().length === 0) {
     throw new Error(`cache(${input.label}): key must not be empty`);
-  }
-  if (input.outputPaths.length === 0) {
-    throw new Error(`cache(${input.label}): outputs must not be empty`);
   }
   return sha256Hex(
     JSON.stringify({
@@ -106,6 +98,10 @@ export async function lookupStepOutputCache(
     logDecision(input, 'MISS', 'manifest-unavailable');
     return { status: 'miss' };
   }
+  if (!isManifestFresh(manifest)) {
+    logDecision(input, 'MISS', 'manifest-expired');
+    return { status: 'miss' };
+  }
   const pathsMatch =
     manifest.outputs.length === expectedPaths.length &&
     manifest.outputs.every(
@@ -113,13 +109,6 @@ export async function lookupStepOutputCache(
     );
   if (!pathsMatch) {
     logDecision(input, 'MISS', 'paths-mismatch');
-    return { status: 'miss' };
-  }
-  const usable = await Promise.all(
-    manifest.outputs.map((output) => isBackupUsable(env, output.backupId))
-  );
-  if (usable.some((value) => !value)) {
-    logDecision(input, 'MISS', 'backup-unusable');
     return { status: 'miss' };
   }
   const outputs = manifest.outputs.map((output) => ({
@@ -139,13 +128,11 @@ export async function publishStepOutputCache(
   env: Bindings,
   input: PublishStepOutputCacheInput
 ): Promise<void> {
-  if (input.outputs.length === 0) {
-    throw new Error(`${input.label} produced no cacheable outputs`);
-  }
   const candidate = {
-    version: 2 as const,
+    version: 3 as const,
     producedBySha: input.producedBySha,
     createdAt: new Date().toISOString(),
+    ttlSeconds: input.ttlSeconds,
     outputs: input.outputs.map((output) => ({
       backupId: output.id,
       path: output.path,
@@ -158,12 +145,6 @@ export async function publishStepOutputCache(
   const parsed = outputManifestSchema.safeParse(candidate);
   if (!parsed.success) {
     throw new Error(`${input.label} produced invalid output handles`);
-  }
-  const usable = await Promise.all(
-    parsed.data.outputs.map((output) => isBackupUsable(env, output.backupId))
-  );
-  if (usable.some((value) => !value)) {
-    throw new Error(`${input.label} produced an unreadable cached output`);
   }
   await env.BACKUP_BUCKET.put(
     `${CACHE_PREFIX}/${input.key}.json`,
@@ -209,57 +190,10 @@ async function readOutputManifest(
   return parsed.data;
 }
 
-async function isBackupUsable(
-  env: Bindings,
-  backupId: string
-): Promise<boolean> {
-  const meta = await env.BACKUP_BUCKET.get(
-    `${BACKUP_PREFIX}/${backupId}/${BACKUP_META}`
-  );
-  if (!meta) {
-    console.log('[output-cache] backup metadata missing', { backupId });
-    return false;
-  }
-  let value: unknown;
-  try {
-    value = await meta.json<unknown>();
-  } catch (error) {
-    console.log('[output-cache] backup metadata unreadable', {
-      backupId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return false;
-  }
-  const parsed = backupMetadataSchema.safeParse(value);
-  if (!parsed.success) {
-    console.log('[output-cache] backup metadata invalid', {
-      backupId,
-      issues: parsed.error.issues,
-    });
-    return false;
-  }
-  const { createdAt, ttl } = parsed.data;
-  const expiresAt = new Date(createdAt).getTime() + ttl * 1000;
-  if (!Number.isFinite(expiresAt) || Date.now() + TTL_BUFFER_MS > expiresAt) {
-    console.log('[output-cache] backup expired or invalid TTL', {
-      backupId,
-      createdAt,
-      ttl,
-      expiresAt: Number.isFinite(expiresAt)
-        ? new Date(expiresAt).toISOString()
-        : String(expiresAt),
-      now: new Date().toISOString(),
-    });
-    return false;
-  }
-  const archive = await env.BACKUP_BUCKET.head(
-    `${BACKUP_PREFIX}/${backupId}/${BACKUP_ARCHIVE}`
-  );
-  if (!archive) {
-    console.log('[output-cache] backup archive missing', { backupId });
-    return false;
-  }
-  return true;
+function isManifestFresh(manifest: OutputManifest): boolean {
+  const expiresAt =
+    new Date(manifest.createdAt).getTime() + manifest.ttlSeconds * 1000;
+  return Number.isFinite(expiresAt) && Date.now() + TTL_BUFFER_MS <= expiresAt;
 }
 
 function normalizeCacheCwd(label: string, cwd: string | undefined): string {

@@ -49,13 +49,13 @@ describe('resolveStepCacheKey', () => {
     );
   });
 
-  it('rejects empty keys and output sets', async () => {
+  it('rejects empty keys and accepts outputless steps', async () => {
     await expect(resolveStepCacheKey({ ...input, key: '   ' })).rejects.toThrow(
       'key must not be empty'
     );
     await expect(
       resolveStepCacheKey({ ...input, outputPaths: [] })
-    ).rejects.toThrow('outputs must not be empty');
+    ).resolves.toMatch(/^[a-f\d]{64}$/);
   });
 });
 
@@ -67,32 +67,33 @@ describe('step output cache manifest', () => {
 
   afterEach(() => vi.useRealTimers());
 
-  it('reads one manifest and returns separate ordered handles', async () => {
+  it('reads one fresh manifest without checking backup storage', async () => {
     const bucket = fakeBucket({ manifest });
 
     await expect(
       lookupStepOutputCache(bindings(bucket), cacheInput)
     ).resolves.toEqual({
       status: 'hit',
-      outputs: [
-        {
-          id: distBackupId,
-          path: '/workspace/dist',
-          identity: 'dist-identity',
-        },
-        {
-          id: typesBackupId,
-          path: '/workspace/generated-types',
-          identity: 'types-identity',
-          localBucket: true,
-        },
-      ],
+      outputs: [distOutput, typesOutput],
     });
+    expect(bucket.get).toHaveBeenCalledOnce();
     expect(bucket.get).toHaveBeenCalledWith('cache/step-key.json');
-    expect(
-      bucket.get.mock.calls.filter(([key]) => key === 'cache/step-key.json')
-    ).toHaveLength(1);
-    expect(bucket.head).toHaveBeenCalledTimes(2);
+    expect(bucket.head).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty result from a fresh completion manifest', async () => {
+    const bucket = fakeBucket({
+      manifest: { ...manifest, outputs: [] },
+    });
+
+    await expect(
+      lookupStepOutputCache(bindings(bucket), {
+        ...cacheInput,
+        outputPaths: [],
+      })
+    ).resolves.toEqual({ status: 'hit', outputs: [] });
+    expect(bucket.get).toHaveBeenCalledOnce();
+    expect(bucket.head).not.toHaveBeenCalled();
   });
 
   it('misses for missing, unreadable, and malformed manifests', async () => {
@@ -107,7 +108,7 @@ describe('step output cache manifest', () => {
     ).resolves.toEqual({ status: 'miss' });
     await expect(
       lookupStepOutputCache(
-        bindings(fakeBucket({ manifest: { ...manifest, version: 1 } })),
+        bindings(fakeBucket({ manifest: { ...manifest, version: 2 } })),
         cacheInput
       )
     ).resolves.toEqual({ status: 'miss' });
@@ -127,28 +128,19 @@ describe('step output cache manifest', () => {
     expect(bucket.head).not.toHaveBeenCalled();
   });
 
-  it('misses when any output backup is unavailable', async () => {
-    const expired = fakeBucket({
-      manifest,
-      metadata: {
-        [typesBackupId]: {
-          createdAt: '2026-07-01T00:00:00.000Z',
-          ttl: 60,
-        },
+  it('misses when the manifest TTL is expired', async () => {
+    const bucket = fakeBucket({
+      manifest: {
+        ...manifest,
+        createdAt: '2026-07-01T00:00:00.000Z',
+        ttlSeconds: 60,
       },
     });
 
     await expect(
-      lookupStepOutputCache(bindings(expired), cacheInput)
+      lookupStepOutputCache(bindings(bucket), cacheInput)
     ).resolves.toEqual({ status: 'miss' });
-
-    const missingArchive = fakeBucket({
-      manifest,
-      missingArchives: [distBackupId],
-    });
-    await expect(
-      lookupStepOutputCache(bindings(missingArchive), cacheInput)
-    ).resolves.toEqual({ status: 'miss' });
+    expect(bucket.head).not.toHaveBeenCalled();
   });
 
   it('publishes the complete output set with one manifest write', async () => {
@@ -157,20 +149,9 @@ describe('step output cache manifest', () => {
     await publishStepOutputCache(bindings(bucket), {
       key: 'step-key',
       label: 'build',
-      outputs: [
-        {
-          id: distBackupId,
-          path: '/workspace/dist',
-          identity: 'dist-identity',
-        },
-        {
-          id: typesBackupId,
-          path: '/workspace/generated-types',
-          identity: 'types-identity',
-          localBucket: true,
-        },
-      ],
+      outputs: [distOutput, typesOutput],
       producedBySha: 'commit-1',
+      ttlSeconds: 30 * 24 * 60 * 60,
     });
 
     expect(bucket.put).toHaveBeenCalledOnce();
@@ -178,13 +159,37 @@ describe('step output cache manifest', () => {
       'cache/step-key.json',
       JSON.stringify(manifest)
     );
-    expect(bucket.head).toHaveBeenCalledTimes(2);
+    expect(bucket.head).not.toHaveBeenCalled();
   });
 
-  it('does not publish invalid or unavailable output sets', async () => {
-    const invalid = fakeBucket();
+  it('publishes an empty completion manifest', async () => {
+    const bucket = fakeBucket();
+
+    await publishStepOutputCache(bindings(bucket), {
+      key: 'empty-step-key',
+      label: 'integration',
+      outputs: [],
+      producedBySha: 'commit-1',
+      ttlSeconds: 3600,
+    });
+
+    expect(bucket.put).toHaveBeenCalledWith(
+      'cache/empty-step-key.json',
+      JSON.stringify({
+        version: 3,
+        producedBySha: 'commit-1',
+        createdAt: '2026-07-31T00:00:00.000Z',
+        ttlSeconds: 3600,
+        outputs: [],
+      })
+    );
+  });
+
+  it('does not publish invalid output handles', async () => {
+    const bucket = fakeBucket();
+
     await expect(
-      publishStepOutputCache(bindings(invalid), {
+      publishStepOutputCache(bindings(bucket), {
         key: 'step-key',
         label: 'build',
         outputs: [
@@ -195,38 +200,14 @@ describe('step output cache manifest', () => {
           },
         ],
         producedBySha: 'commit-1',
+        ttlSeconds: 3600,
       })
     ).rejects.toThrow('build produced invalid output handles');
-    expect(invalid.put).not.toHaveBeenCalled();
-
-    const unavailable = fakeBucket({ missingArchives: [distBackupId] });
-    await expect(
-      publishStepOutputCache(bindings(unavailable), {
-        key: 'step-key',
-        label: 'build',
-        outputs: [
-          {
-            id: distBackupId,
-            path: '/workspace/dist',
-            identity: 'dist-identity',
-          },
-        ],
-        producedBySha: 'commit-1',
-      })
-    ).rejects.toThrow('build produced an unreadable cached output');
-    expect(unavailable.put).not.toHaveBeenCalled();
+    expect(bucket.put).not.toHaveBeenCalled();
   });
 });
 
-function fakeBucket(options?: {
-  manifest?: unknown;
-  metadata?: Record<string, unknown>;
-  missingArchives?: string[];
-}) {
-  const defaultMetadata = {
-    createdAt: '2026-07-30T00:00:00.000Z',
-    ttl: 30 * 24 * 60 * 60,
-  };
+function fakeBucket(options?: { manifest?: unknown }) {
   return {
     get: vi.fn().mockImplementation((key: string) => {
       if (key.startsWith('cache/')) {
@@ -236,16 +217,9 @@ function fakeBucket(options?: {
             : null
         );
       }
-      const backupId = key.split('/')[1]!;
-      const metadata = options?.metadata?.[backupId] ?? defaultMetadata;
-      return Promise.resolve({ json: () => json(metadata) });
+      return Promise.resolve(null);
     }),
-    head: vi.fn().mockImplementation((key: string) => {
-      const backupId = key.split('/')[1]!;
-      return Promise.resolve(
-        options?.missingArchives?.includes(backupId) ? null : { size: 123 }
-      );
-    }),
+    head: vi.fn(),
     put: vi.fn().mockResolvedValue(undefined),
   };
 }
@@ -262,10 +236,22 @@ function bindings(bucket: ReturnType<typeof fakeBucket>) {
 
 const distBackupId = '123e4567-e89b-12d3-a456-426614174000';
 const typesBackupId = '223e4567-e89b-12d3-a456-426614174000';
+const distOutput = {
+  id: distBackupId,
+  path: '/workspace/dist',
+  identity: 'dist-identity',
+};
+const typesOutput = {
+  id: typesBackupId,
+  path: '/workspace/generated-types',
+  identity: 'types-identity',
+  localBucket: true,
+};
 const manifest = {
-  version: 2,
+  version: 3,
   producedBySha: 'commit-1',
   createdAt: '2026-07-31T00:00:00.000Z',
+  ttlSeconds: 30 * 24 * 60 * 60,
   outputs: [
     {
       backupId: distBackupId,

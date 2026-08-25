@@ -111,9 +111,9 @@ export type RunnerOptions = {
   env?: Record<string, string>;
   // Restored sequentially before the command. Later inputs overlay earlier ones.
   inputs?: OutputHandle[];
-  // Directories captured after success. A step with no outputs always executes.
+  // Directories captured after success; may be empty for a completion-only step.
   outputs?: OutputDeclaration[];
-  // Identifies the complete output set. Required exactly when outputs exist.
+  // Enables cross-run reuse of this step's successful result and output set.
   key?: string;
   config?: RunnerConfig;
   cloudflareCredentials?: boolean | { accountId: string };

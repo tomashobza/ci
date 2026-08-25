@@ -637,18 +637,17 @@ describe('CIWorkflow ci.runner', () => {
     );
   });
 
-  it.each([
-    [{ outputs: [{ path: 'dist' }] }, 'key is required with outputs'],
-    [{ key: 'orphan-key' }, 'key requires at least one output'],
-  ])('rejects invalid cache configuration', async (change, message) => {
+  it('rejects a blank configured cache key', async () => {
     const workflow = new RunnerOptionsWorkflow(
       fromPartial<ExecutionContext>({}),
       fromPartial<Bindings>({})
     );
-    workflow.options = { ...workflow.options, ...change };
+    workflow.options = { ...workflow.options, key: '   ' };
     const step = immediateWorkflowStep();
 
-    await expect(workflow.run(event, step)).rejects.toThrow(message);
+    await expect(workflow.run(event, step)).rejects.toThrow(
+      'key must not be empty'
+    );
     expect(step.do).not.toHaveBeenCalled();
   });
 

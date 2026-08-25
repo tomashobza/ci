@@ -126,6 +126,7 @@ describe('runCiStep', () => {
         label: 'build',
         outputs: result.outputs,
         producedBySha: 'abc123',
+        ttlSeconds: 30 * 24 * 60 * 60,
       }
     );
     expect(succeed).toHaveBeenCalledWith(
@@ -152,15 +153,65 @@ describe('runCiStep', () => {
     expect(mocks.publishStepOutputCache).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [{ outputs: [{ path: 'dist' }], key: undefined }, 'key is required'],
-    [{ outputs: [], key: 'orphan-key' }, 'key requires at least one output'],
-  ])('rejects invalid output/key combinations', async (change, message) => {
+  it('runs unkeyed output producers every time without publishing', async () => {
+    mocks.run
+      .mockResolvedValueOnce(
+        successfulRun([output('first-dist', '/workspace/dist')])
+      )
+      .mockResolvedValueOnce(
+        successfulRun([output('second-dist', '/workspace/dist')])
+      );
+    const { adapter } = sourceControl();
+    const unkeyed = {
+      ...input,
+      outputs: [{ path: 'dist' }],
+      key: undefined,
+    };
+
+    const first = await runCiStep(fromPartial<Bindings>({}), adapter, unkeyed);
+    const second = await runCiStep(fromPartial<Bindings>({}), adapter, unkeyed);
+
+    expect(first.outputs[0]!.identity).not.toBe(second.outputs[0]!.identity);
+    expect(mocks.run).toHaveBeenCalledTimes(2);
+    expect(mocks.resolveStepCacheKey).not.toHaveBeenCalled();
+    expect(mocks.lookupStepOutputCache).not.toHaveBeenCalled();
+    expect(mocks.publishStepOutputCache).not.toHaveBeenCalled();
+  });
+
+  it('caches successful completion for a keyed outputless step', async () => {
+    mocks.run.mockResolvedValue(successfulRun([]));
+    const { adapter } = sourceControl();
+    const keyed = { ...input, outputs: [], key: 'integration-key' };
+
+    const first = await runCiStep(fromPartial<Bindings>({}), adapter, keyed);
+    mocks.lookupStepOutputCache.mockResolvedValue({
+      status: 'hit',
+      outputs: [],
+    });
+    const second = await runCiStep(fromPartial<Bindings>({}), adapter, keyed);
+
+    expect(first).toMatchObject({ outputs: [], skipped: false });
+    expect(second).toMatchObject({
+      logs: { stdout: 'cache hit: step skipped', stderr: '' },
+      outputs: [],
+      skipped: true,
+    });
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(mocks.publishStepOutputCache).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ outputs: [], ttlSeconds: 30 * 24 * 60 * 60 })
+    );
+  });
+
+  it('rejects a blank configured key', async () => {
     const { adapter } = sourceControl();
 
     await expect(
-      runCiStep(fromPartial<Bindings>({}), adapter, { ...input, ...change })
-    ).rejects.toThrow(message);
+      runCiStep(fromPartial<Bindings>({}), adapter, {
+        ...input,
+        key: '   ',
+      })
+    ).rejects.toThrow('key must not be empty');
     expect(mocks.run).not.toHaveBeenCalled();
   });
 

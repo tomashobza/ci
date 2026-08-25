@@ -49,6 +49,28 @@ describe('SandboxRunner', () => {
     );
   });
 
+  it('surfaces an unavailable input when Sandbox restore fails', async () => {
+    const sandbox = fakeSandbox({
+      restoreError: new Error('backup missing or expired'),
+    });
+    mocks.getSandbox.mockReturnValue(sandbox);
+
+    await expect(
+      runner().run({
+        ...input,
+        inputs: [
+          {
+            id: 'missing',
+            path: '/workspace',
+            identity: 'source-identity',
+          },
+        ],
+      })
+    ).rejects.toThrow('backup missing or expired');
+    expect(sandbox.startProcess).not.toHaveBeenCalled();
+    expect(sandbox.destroy).toHaveBeenCalledOnce();
+  });
+
   it('captures explicit outputs in declaration order', async () => {
     const sandbox = fakeSandbox();
     mocks.getSandbox.mockReturnValue(sandbox);
@@ -182,11 +204,14 @@ function fakeSandbox(options?: {
   largeStdout?: boolean;
   largeStderr?: boolean;
   missingOutput?: string;
+  restoreError?: Error;
 }) {
   const encoder = new TextEncoder();
   let backupCount = 0;
   return {
-    restoreBackup: vi.fn().mockResolvedValue(undefined),
+    restoreBackup: options?.restoreError
+      ? vi.fn().mockRejectedValue(options.restoreError)
+      : vi.fn().mockResolvedValue(undefined),
     exec: vi.fn().mockImplementation((command: string) => {
       if (command.includes('/tmp/ci-step.out')) {
         return Promise.resolve({ stdout: 'stdout tail' });
