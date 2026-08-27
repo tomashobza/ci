@@ -1,8 +1,4 @@
-import {
-  artifactsFilesCacheKey,
-  CIWorkflow,
-  isCiRunnerFailure,
-} from '@cloudflare/ci';
+import { CIWorkflow, isCiRunnerFailure } from '@cloudflare/ci';
 import type {
   CiContext,
   CiParams,
@@ -27,19 +23,7 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
     step: WorkflowStep,
     ci: CiContext
   ): Promise<void> {
-    const checkout = await ci.runner({
-      name: 'checkout',
-      command: [
-        'git init -q .',
-        'git remote add origin "$ARTIFACTS_REMOTE"',
-        'git -c http.extraHeader="Authorization: Bearer $ARTIFACTS_TOKEN" fetch --depth=1 origin "$REVISION"',
-        'git checkout --detach FETCH_HEAD',
-      ].join(' && '),
-      env: { REVISION: event.payload.sha },
-      sourceControlCredentials: true,
-      outputs: [{ path: './' }],
-      key: () => event.payload.sha,
-    });
+    const checkout = await ci.checkout();
     const [source] = checkout.outputs;
 
     let dependencies: OutputHandle;
@@ -49,13 +33,7 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
         command: 'npm ci',
         inputs: [source],
         outputs: [{ path: 'node_modules' }],
-        key: () =>
-          artifactsFilesCacheKey({
-            artifacts: this.env.ARTIFACTS,
-            repository: event.payload.repo,
-            revision: event.payload.sha,
-            files: ['package.json', 'package-lock.json'],
-          }),
+        key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']),
       });
       [dependencies] = install.outputs;
       const workspace = [source, dependencies];

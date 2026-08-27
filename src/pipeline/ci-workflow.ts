@@ -7,6 +7,8 @@ import {
   type WorkflowStep,
 } from 'cloudflare:workers';
 import type {
+  CacheKeyContext,
+  CheckoutOptions,
   CiContext,
   CiParams,
   CiRunnerResult,
@@ -22,6 +24,8 @@ import {
 } from '../source-control-adapter';
 import type { Bindings } from '../env';
 import { runCiStep, type CiRunStepInput } from '../ci/capabilities';
+import { hashCacheKeyParts } from '../ci/cache-key';
+import { prepareCheckoutRunner } from '../ci/checkout';
 import { RunnerGroup } from './runner-group';
 
 const DEFAULT_STEP_TIMEOUT_MS = 12 * 60 * 1000;
@@ -130,13 +134,22 @@ export abstract class CIWorkflow<
       instanceId: event.instanceId,
     };
     const runners = new RunnerGroup();
+    const source = {
+      ...runContext.source,
+      providerData: p.providerData,
+    };
+    const sourceControl = provider.create(this.env);
 
     const invoke = (options: RunnerOptions): Promise<CiRunnerResult> =>
       runners.run(options, options.inputs ?? [], () => {
         const config = resolveRunnerConfig(options);
         return step
           .do(options.name, config.workflow, async (ctx) => {
-            const key = options.key ? await options.key() : undefined;
+            const keyContext: CacheKeyContext = Object.freeze({
+              hash: (...parts) => hashCacheKeyParts(options.name, parts),
+              fileHash: (files) => sourceControl.fileHash(source, files),
+            });
+            const key = options.key ? await options.key(keyContext) : undefined;
             return runCiStep(this.env, provider, {
               ...runContext,
               label: options.name,
@@ -149,7 +162,6 @@ export abstract class CIWorkflow<
               key,
               outputTtlSeconds: config.outputTtlSeconds,
               cloudflareCredentials: options.cloudflareCredentials,
-              sourceControlCredentials: options.sourceControlCredentials,
               env: options.env,
               secrets: options.secrets,
             });
@@ -159,7 +171,24 @@ export abstract class CIWorkflow<
           );
       });
 
-    return Object.freeze({ runner: invoke });
+    const checkout = async (
+      options: CheckoutOptions = {}
+    ): Promise<CiRunnerResult> => {
+      const prepared = prepareCheckoutRunner(
+        await sourceControl.getSourceCheckout(source)
+      );
+      const result = await invoke({
+        name: options.name ?? 'checkout',
+        command: prepared.command,
+        env: prepared.env,
+        outputs: [{ path: './' }],
+        key: () => p.sha,
+        config: options.config,
+      });
+      return result;
+    };
+
+    return Object.freeze({ checkout, runner: invoke });
   }
 }
 

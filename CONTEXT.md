@@ -24,6 +24,10 @@ _Avoid_: Per-output key, branch cache key, snapshot fingerprint
 An ordered collection of output handles published and reused as one runner result; an empty manifest records successful completion of a keyed outputless step.
 _Avoid_: Output pointer set, partial cache result
 
+**Checkout**:
+A provider-backed runner that materializes the event source as one explicit output handle.
+_Avoid_: Implicit source overlay, inherited source
+
 **Input**:
 An output handle consumed by a runner as part of its initial filesystem state.
 _Avoid_: Inherited snapshot, lineage

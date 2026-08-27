@@ -9,6 +9,9 @@ export type {
   CiRunnerFailureDiagnostics,
 } from './failures';
 export type {
+  CacheKeyContext,
+  CacheKeyValue,
+  CheckoutOptions,
   CiContext,
   CiParams,
   CiProvider,

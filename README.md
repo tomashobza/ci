@@ -52,15 +52,7 @@ Each runner starts with an empty `/workspace`. Declare persistent directories as
 outputs and pass their returned handles explicitly to later runners:
 
 ```ts
-import { artifactsFilesCacheKey } from '@cloudflare/ci';
-
-const checkout = await ci.runner({
-  name: 'checkout',
-  command: 'git clone "$REPOSITORY_URL" .',
-  env: { REPOSITORY_URL: repositoryUrl },
-  outputs: [{ path: './' }],
-  key: () => revision,
-});
+const checkout = await ci.checkout();
 const [source] = checkout.outputs;
 
 const install = await ci.runner({
@@ -68,13 +60,7 @@ const install = await ci.runner({
   command: 'npm ci',
   inputs: [source],
   outputs: [{ path: 'node_modules' }],
-  key: () =>
-    artifactsFilesCacheKey({
-      artifacts: this.env.ARTIFACTS,
-      repository: event.payload.repo,
-      revision,
-      files: ['package.json', 'package-lock.json'],
-    }),
+  key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']),
 });
 const [dependencies] = install.outputs;
 
@@ -85,6 +71,9 @@ await ci.runner({
 });
 ```
 
+`ci.checkout()` uses the workflow's source-control provider to obtain
+short-lived checkout credentials and returns a normal one-output runner result.
+
 Input order controls overlapping restores: restore a parent output such as
 `/workspace` before a child such as `/workspace/node_modules`. One resolved
 string key identifies a runner's complete successful result. Returned output
@@ -92,10 +81,9 @@ handles remain independent, so downstream runners may consume any subset.
 
 ## Cache keys
 
-A runner key is an anonymous function returning a string or promise. The engine
-invokes it inside that runner's existing Workflow step before cache lookup.
-Compose output identities explicitly in the returned string when they should
-invalidate the cache:
+A runner key receives a provider-aware context inside the runner's existing
+Workflow step. Use `ctx.fileHash()` for exact files at the event revision and
+`ctx.hash()` to compose strings with output identities:
 
 ```ts
 const build = await ci.runner({
@@ -103,19 +91,14 @@ const build = await ci.runner({
   command: 'npm run build',
   inputs: [source, dependencies],
   outputs: [{ path: 'dist' }],
-  key: () =>
-    JSON.stringify({
-      version: 'build-v1',
-      source: source.identity,
-      dependencies: dependencies.identity,
-      mode: 'production',
-    }),
+  key: (ctx) => ctx.hash('build-v1', source, dependencies, 'production'),
 });
 ```
 
 Output handles contribute their stable semantic identity rather than their
-random backup ID. This lets callers choose which restored inputs invalidate a
-cache without automatically coupling the key to every input.
+random backup ID. `ctx.hash()` sorts canonical parts, so argument order does not
+change the result. Callers choose which restored inputs invalidate a cache
+without automatically coupling the key to every input.
 
 A runner's `key` controls whether its successful result is reusable:
 

@@ -13,7 +13,7 @@ Make cache dependencies explicit and composable without automatically invalidati
 - A step cache key remains a caller-provided string.
 - Input handles are not automatically included in a step fingerprint.
 - Output handles carry a stable semantic identity that callers can explicitly compose into later keys.
-- A runner key is an anonymous function returning a string or promise, invoked inside that runner's Workflow step.
+- A runner key receives a provider-aware context and returns a string or promise inside that runner's Workflow step.
 - A keyed step may produce zero outputs; its empty manifest records successful completion.
 - A step without a key always executes, even when it produces outputs.
 - Cache lookup validates the manifest but does not eagerly verify every Sandbox backup archive.
@@ -96,13 +96,7 @@ const install = await ci.runner({
   command: 'npm ci',
   inputs: [source],
   outputs: [{ path: 'node_modules' }],
-  key: () =>
-    artifactsFilesCacheKey({
-      artifacts: this.env.ARTIFACTS,
-      repository: event.payload.repo,
-      revision: event.payload.sha,
-      files: ['package.json', 'package-lock.json'],
-    }),
+  key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']),
 });
 ```
 
@@ -116,12 +110,7 @@ const build = await ci.runner({
   command: 'npm run build',
   inputs: [source, dependencies],
   outputs: [{ path: 'dist' }],
-  key: () =>
-    JSON.stringify({
-      version: 'build-v1',
-      source: source.identity,
-      dependencies: dependencies.identity,
-    }),
+  key: (ctx) => ctx.hash('build-v1', source, dependencies),
 });
 ```
 
@@ -131,12 +120,7 @@ const build = await ci.runner({
 const deploy = await ci.runner({
   name: 'deploy',
   command: 'deploy',
-  key: () =>
-    JSON.stringify({
-      version: 'deploy-v1',
-      build: buildKey,
-      configuration: deploymentConfigurationKey,
-    }),
+  key: (ctx) => ctx.hash('deploy-v1', buildKey, deploymentConfigurationKey),
 });
 ```
 
@@ -147,7 +131,12 @@ Strings are treated as explicit key material. Output handles contribute only the
 Public type:
 
 ```ts
-type RunnerCacheKey = () => string | Promise<string>;
+type CacheKeyContext = {
+  hash(...parts: Array<string | OutputHandle>): Promise<string>;
+  fileHash(files: string[]): Promise<string>;
+};
+
+type RunnerCacheKey = (context: CacheKeyContext) => string | Promise<string>;
 
 type RunnerOptions = {
   // ...
@@ -158,9 +147,9 @@ type RunnerOptions = {
 Behavior:
 
 1. Absence of `key` disables cross-run caching for the step.
-2. The engine invokes the anonymous key function inside the runner's existing Workflow step before cache lookup.
-3. The function returns the complete caller-controlled string material.
-4. Callers compose output dependencies explicitly through `OutputHandle.identity` fields.
+2. The engine invokes the key function with a provider-aware context inside the runner's existing Workflow step before cache lookup.
+3. `ctx.fileHash()` hashes exact files from the event repository and revision through `getProvider()`.
+4. `ctx.hash()` composes strings with output identities, never backup IDs, and sorts canonical parts so argument order is irrelevant.
 5. Generic runner orchestration combines the resolved string with runner name, command, cwd, environment names, and ordered output paths, then hashes the canonical value.
 
 A direct revision remains concise:
@@ -288,7 +277,7 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 - Derive stable identities for keyed outputs.
 - Derive backup-based identities for unkeyed outputs.
 - Add canonical key-part hashing.
-- Add anonymous string-or-promise runner key resolvers.
+- Add provider-aware string-or-promise runner key resolvers.
 - Update workflow and failure serialization tests.
 
 ### Phase B: Cache modes and lazy manifests — complete
@@ -303,7 +292,7 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 
 ### Phase C: Consumers and documentation — complete
 
-- Resolve Artifacts file keys directly through anonymous runner key functions in examples.
+- Resolve Artifacts file keys through `ctx.fileHash()` in examples.
 - Compose source/dependency identities for example build keys where useful.
 - Update README and API exports.
 - Update the step-level cache plan and ADR consequences.
@@ -319,9 +308,10 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 
 ### Runner key resolvers
 
-- Return a string or promise from an anonymous function.
+- Return a string or promise from a provider-aware function.
 - Execute inside the enclosing runner Workflow step.
-- Compose output identities explicitly without backup IDs.
+- Resolve exact repository files with `ctx.fileHash()`.
+- Compose output identities with order-independent `ctx.hash()` without backup IDs.
 - Resolver failures follow runner failure handling.
 - Blank resolved strings are rejected by runner orchestration.
 

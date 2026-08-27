@@ -10,6 +10,7 @@ import {
   type SourceControlEventInput,
   type SourceControlSource,
 } from '../source-control';
+import { artifactsFilesCacheKey } from './cache-key';
 import {
   mapArtifactsPushEventToCiParams,
   parseArtifactsPushEvent,
@@ -57,10 +58,14 @@ export class CloudflareArtifactsSourceControlProvider extends SourceControlProvi
     return { kind: 'git' as const, remote, token, sha: source.sha };
   }
 
-  /** Issues a one-hour read token as Artifacts command environment variables. */
-  async getStepCredentialEnv(source: SourceControlSource) {
-    const { remote, token } = await this.getRepoAccess(source);
-    return { ARTIFACTS_REMOTE: remote, ARTIFACTS_TOKEN: token };
+  fileHash(source: SourceControlSource, files: string[]) {
+    this.assertNamespace(source);
+    return artifactsFilesCacheKey({
+      artifacts: this.env.ARTIFACTS,
+      repository: source.repo,
+      revision: source.sha,
+      files,
+    });
   }
 
   /** Returns a repository-scoped, one-hour write token. */

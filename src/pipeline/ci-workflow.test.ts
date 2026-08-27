@@ -56,7 +56,6 @@ class TestWorkflow extends CIWorkflow<CloudflareArtifacts> {
       command: 'bun install --frozen-lockfile',
       outputs: [{ path: 'node_modules' }],
       key: () => 'dependencies-key',
-      sourceControlCredentials: true,
     });
     this.installResult = deps;
     await ci.runner({
@@ -160,6 +159,22 @@ class ConfigurableWorkflow extends CIWorkflow<CloudflareArtifacts> {
   }
 }
 
+class CheckoutWorkflow extends CIWorkflow<CloudflareArtifacts> {
+  static override getProvider() {
+    return testProvider;
+  }
+
+  checkoutResult: CiRunnerResult | undefined;
+
+  protected async pipeline(
+    _event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
+    _step: WorkflowStep,
+    ci: CiContext
+  ): Promise<void> {
+    this.checkoutResult = await ci.checkout();
+  }
+}
+
 class CacheKeyWorkflow extends CIWorkflow<CloudflareArtifacts> {
   static override getProvider() {
     return testProvider;
@@ -181,13 +196,13 @@ class CacheKeyWorkflow extends CIWorkflow<CloudflareArtifacts> {
       name: 'cache-key-runner',
       command: 'true',
       outputs: [{ path: 'dist' }],
-      key: async () =>
-        JSON.stringify({
-          version: 'build-v1',
-          configuration: 'configuration-key',
-          source: source.identity,
-          resolved: await this.resolver(),
-        }),
+      key: async (ctx) =>
+        ctx.hash(
+          'configuration-key',
+          source,
+          await this.resolver(),
+          await ctx.fileHash(['package.json'])
+        ),
     });
   }
 }
@@ -278,7 +293,6 @@ describe('CIWorkflow ci.runner', () => {
         inputs: undefined,
         outputs: [{ path: 'node_modules' }],
         key: 'dependencies-key',
-        sourceControlCredentials: true,
       })
     );
     expect(mocks.runCiStep).toHaveBeenNthCalledWith(
@@ -425,7 +439,6 @@ describe('CIWorkflow ci.runner', () => {
         ],
       },
     });
-    expect(failure.runner).not.toHaveProperty('sourceControlCredentials');
     expect(mocks.runCiStep).toHaveBeenCalledOnce();
   });
 
@@ -586,11 +599,77 @@ describe('CIWorkflow ci.runner', () => {
     }
   );
 
+  it('checks out source through the provider as a normal runner result', async () => {
+    const source = {
+      id: 'source-backup',
+      path: '/workspace',
+      identity: 'source-identity',
+    };
+    mocks.runCiStep.mockResolvedValue({
+      exitCode: 0,
+      logs: { stdout: '', stderr: '' },
+      outputs: [source],
+      skipped: false,
+    });
+    const createToken = vi.fn().mockResolvedValue({
+      plaintext: 'read-token',
+    });
+    const env = fromPartial<Bindings>({
+      ARTIFACTS: {
+        get: vi.fn().mockResolvedValue({ createToken }),
+      },
+      CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+    });
+    const workflow = new CheckoutWorkflow(
+      fromPartial<ExecutionContext>({}),
+      env
+    );
+
+    await workflow.run(event, immediateWorkflowStep());
+
+    expect(workflow.checkoutResult).toEqual({
+      exitCode: 0,
+      logs: { stdout: '', stderr: '' },
+      outputs: [source],
+      skipped: false,
+    });
+    expect(createToken).toHaveBeenCalledWith('read', 3600);
+    expect(mocks.runCiStep).toHaveBeenCalledWith(
+      env,
+      testProvider,
+      expect.objectContaining({
+        command: expect.stringContaining('git init -q .'),
+        env: {
+          SOURCE_CONTROL_REMOTE:
+            'https://0123456789abcdef0123456789abcdef.artifacts.cloudflare.net/git/cloudflare/example.git',
+          SOURCE_CONTROL_REVISION: event.payload.sha,
+          SOURCE_CONTROL_TOKEN: 'read-token',
+        },
+        key: event.payload.sha,
+        outputs: [{ path: './' }],
+      })
+    );
+  });
+
   it('resolves an anonymous cache-key function inside the runner step', async () => {
     mocks.runCiStep.mockResolvedValue(successfulStep());
     const workflow = new CacheKeyWorkflow(
       fromPartial<ExecutionContext>({}),
-      fromPartial<Bindings>({})
+      fromPartial<Bindings>({
+        ARTIFACTS: {
+          get: vi.fn().mockResolvedValue({
+            readCommit: vi.fn().mockResolvedValue({ treeHash: 'root-tree' }),
+            readTree: vi.fn().mockResolvedValue([
+              {
+                name: 'package.json',
+                mode: '100644',
+                hash: 'package-hash',
+                type: 'blob',
+              },
+            ]),
+          }),
+        },
+      })
     );
     const step = immediateWorkflowStep();
 
@@ -609,14 +688,7 @@ describe('CIWorkflow ci.runner', () => {
     expect(mocks.runCiStep).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({
-        key: JSON.stringify({
-          version: 'build-v1',
-          configuration: 'configuration-key',
-          source: 'source-identity',
-          resolved: 'resolved-key',
-        }),
-      })
+      expect.objectContaining({ key: expect.stringMatching(/^[a-f\d]{64}$/) })
     );
   });
 

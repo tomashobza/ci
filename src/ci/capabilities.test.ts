@@ -253,16 +253,13 @@ describe('runCiStep', () => {
     expect(mocks.run).toHaveBeenCalledOnce();
   });
 
-  it('injects requested deployment and source-control credentials', async () => {
+  it('injects requested deployment credentials', async () => {
     const generated = [
       output('dist', '/workspace/dist'),
       output('types', '/workspace/generated-types'),
     ];
     mocks.run.mockResolvedValue(successfulRun(generated));
-    const { adapter, provider } = sourceControl();
-    vi.mocked(provider.getStepCredentialEnv).mockResolvedValue({
-      ARTIFACTS_TOKEN: 'source-token',
-    });
+    const { adapter } = sourceControl();
 
     await runCiStep(
       fromPartial<Bindings>({ CF_TOKEN: 'deployment-token' }),
@@ -270,14 +267,12 @@ describe('runCiStep', () => {
       {
         ...input,
         cloudflareCredentials: { accountId: 'deployment-account' },
-        sourceControlCredentials: true,
       }
     );
 
     expect(mocks.run).toHaveBeenCalledWith(
       expect.objectContaining({
         extraEnv: {
-          ARTIFACTS_TOKEN: 'source-token',
           CLOUDFLARE_ACCOUNT_ID: 'deployment-account',
           CLOUDFLARE_API_TOKEN: 'deployment-token',
         },
@@ -370,7 +365,6 @@ function sourceControl() {
       kind: 'archive',
       url: 'https://example.com/source',
     }),
-    getStepCredentialEnv: vi.fn().mockResolvedValue({}),
     startStepNotification: vi.fn().mockResolvedValue({ succeed, fail }),
   });
   const adapter = fromPartial<SourceControlAdapter<CloudflareArtifacts>>({

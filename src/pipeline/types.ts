@@ -103,7 +103,22 @@ export type RunnerConfig = StepConfig & {
   outputRetentionSeconds?: number;
 };
 
-export type RunnerCacheKey = () => string | Promise<string>;
+export type CacheKeyValue = string | OutputHandle;
+
+export type CacheKeyContext = {
+  // Canonically hashes string values and output identities; order-independent.
+  hash(...parts: CacheKeyValue[]): Promise<string>;
+  fileHash(files: string[]): Promise<string>;
+};
+
+export type RunnerCacheKey = (
+  context: CacheKeyContext
+) => string | Promise<string>;
+
+export type CheckoutOptions = {
+  name?: string;
+  config?: RunnerConfig;
+};
 
 export type RunnerOptions = {
   // Names identify durable Workflow steps and must be deterministic.
@@ -119,8 +134,6 @@ export type RunnerOptions = {
   key?: RunnerCacheKey;
   config?: RunnerConfig;
   cloudflareCredentials?: boolean | { accountId: string };
-  // Inject provider-specific source-control credentials into the command env.
-  sourceControlCredentials?: boolean;
   // Names of Worker secrets/vars resolved and injected into the command.
   secrets?: string[];
 };
@@ -140,6 +153,8 @@ export type CiRunnerResult = {
 };
 
 export type CiContext = {
+  /** Checks out the event source as one explicit output handle. */
+  checkout(options?: CheckoutOptions): Promise<CiRunnerResult>;
   /** Starts a runner in a fresh workspace populated only by its ordered inputs. */
   runner(options: RunnerOptions): Promise<CiRunnerResult>;
 };

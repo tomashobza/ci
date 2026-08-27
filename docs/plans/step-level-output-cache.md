@@ -144,22 +144,15 @@ await ci.runner({
 
 The cache unit is the complete producer result; the consumption unit is one output handle.
 
-## Artifacts File-Key Primitive
+## Provider File-Key Capability
 
-Export an Artifacts-specific helper with a signature similar to:
+The follow-up design exposes file hashing through the runner key context:
 
 ```ts
-type ArtifactsFilesCacheKeyInput = {
-  artifacts: Artifacts;
-  repository: string;
-  revision: string;
-  files: string[];
-};
-
-function artifactsFilesCacheKey(
-  input: ArtifactsFilesCacheKeyInput
-): Promise<string>;
+key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']);
 ```
+
+The engine uses `getProvider()` to access the event repository and revision. The Artifacts provider delegates to an internal file-hash primitive.
 
 The helper:
 
@@ -171,26 +164,20 @@ The helper:
 6. Hashes canonical `path:blobHash` entries.
 7. Returns a SHA-256 string.
 
-This moves Artifacts-specific traversal out of generic runner orchestration. Other source providers can expose their own helpers while generic runner orchestration continues to receive only the resolved string.
+This keeps Artifacts-specific traversal behind the provider capability while generic runner orchestration receives only the resolved string.
 
 After the legacy snapshot cache is removed, delete the generic source-provider `listTreeBlobs` cache hook if it has no remaining consumers.
 
 ## Workflow Durability
 
-The follow-up design places asynchronous key resolution inside the runner's existing Workflow step. Callers provide an anonymous runner key resolver rather than creating a separate native step:
+The follow-up design places asynchronous key resolution inside the runner's existing Workflow step. Callers use the provider-aware key context rather than creating a separate native step:
 
 ```ts
 await ci.runner({
   name: 'install',
   command: 'npm ci',
   outputs: [{ path: 'node_modules' }],
-  key: () =>
-    artifactsFilesCacheKey({
-      artifacts: this.env.ARTIFACTS,
-      repository: event.payload.repo,
-      revision: event.payload.sha,
-      files: ['package.json', 'package-lock.json'],
-    }),
+  key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']),
 });
 ```
 
@@ -202,9 +189,9 @@ Runner retries repeat key resolution, and resolver failures follow normal runner
 - Simplify output declarations to path-only objects.
 - Replace per-output pointer lookup/publication with one manifest lookup/publication.
 - Remove partial-hit orchestration and terminology.
-- Move Artifacts tree walking into the exported helper.
+- Move Artifacts tree walking behind the provider file-hash capability.
 - Remove the `OutputKey` union and file-key resolution from generic cache code.
-- Update examples and README to resolve file-derived strings before invoking a runner.
+- Update examples and README to resolve file-derived strings through the runner key context.
 - Use a new cache-key/manifest version; old experimental per-output pointers do not require compatibility.
 
 ## Test Matrix

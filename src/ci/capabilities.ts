@@ -49,7 +49,6 @@ export type CiRunStepInput = {
   key?: string;
   outputTtlSeconds?: number;
   cloudflareCredentials?: boolean | { accountId: string };
-  sourceControlCredentials?: boolean;
   env?: Record<string, string>;
   secrets?: string[];
 };
@@ -109,22 +108,15 @@ async function prepareStep(
   input: CiRunStepInput
 ): Promise<PreparedStep> {
   const source = { ...input.source, providerData: input.providerData };
-  const extraEnv = await resolveStepEnv(
-    env,
-    sourceControlProvider,
-    source,
-    input
-  );
+  const extraEnv = resolveStepEnv(env, input);
   return { source, extraEnv };
 }
 
 /** Builds command environment without exposing values to cache fingerprints. */
-async function resolveStepEnv(
+function resolveStepEnv(
   env: Bindings,
-  sourceControlProvider: SourceControlProvider,
-  source: SourceControlSource,
   input: CiRunStepInput
-): Promise<Record<string, string>> {
+): Record<string, string> {
   const extraEnv: Record<string, string> = { ...input.env };
   if (
     input.cloudflareCredentials !== undefined &&
@@ -138,12 +130,6 @@ async function resolveStepEnv(
     if (credentials.accountId) {
       extraEnv.CLOUDFLARE_ACCOUNT_ID = credentials.accountId;
     }
-  }
-  if (input.sourceControlCredentials) {
-    Object.assign(
-      extraEnv,
-      await sourceControlProvider.getStepCredentialEnv(source)
-    );
   }
   for (const name of input.secrets ?? []) {
     const value = env[name];

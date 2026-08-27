@@ -112,10 +112,12 @@ export abstract class SourceControlProvider<
     source: SourceControlSource
   ): Promise<SourceControlCheckout>;
 
-  /** Returns provider credentials explicitly requested by a runner. */
-  abstract getStepCredentialEnv(
-    source: SourceControlSource
-  ): Promise<Record<string, string>>;
+  /** Hashes exact source files at the event revision for cache-key resolution. */
+  fileHash(_source: SourceControlSource, _files: string[]): Promise<string> {
+    return Promise.reject(
+      new Error('Source-control provider does not support file hashing')
+    );
+  }
 
   /** Returns credentials that can push a verified Fix Branch. */
   getPushCredentials(
