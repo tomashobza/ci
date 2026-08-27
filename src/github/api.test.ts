@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { listGitHubTreeBlobs } from './api';
+import { githubFilesCacheKey, listGitHubTreeBlobs } from './api';
 
 const source = {
   owner: 'cloudflare',
@@ -50,6 +50,34 @@ describe('GitHub API', () => {
       'https://api.github.com/repos/cloudflare/workers-sdk/git/trees/root-tree?recursive=1',
       githubRequest()
     );
+  });
+
+  it('hashes exact files independently of declaration order', async () => {
+    const tree = {
+      truncated: false,
+      tree: [
+        { path: 'package.json', type: 'blob', sha: 'blob-package' },
+        { path: 'package-lock.json', type: 'blob', sha: 'blob-lock' },
+      ],
+    };
+    const first = await githubFilesCacheKey(
+      responses(
+        jsonResponse({ tree: { sha: 'root-tree' } }),
+        jsonResponse(tree)
+      ),
+      source,
+      ['package-lock.json', 'package.json']
+    );
+    const second = await githubFilesCacheKey(
+      responses(
+        jsonResponse({ tree: { sha: 'root-tree' } }),
+        jsonResponse(tree)
+      ),
+      source,
+      ['package.json', 'package-lock.json']
+    );
+
+    expect(first).toBe(second);
   });
 
   it('returns an unavailable fingerprint for a truncated tree', async () => {

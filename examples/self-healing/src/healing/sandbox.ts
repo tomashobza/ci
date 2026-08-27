@@ -1,5 +1,9 @@
 import type { DirectoryBackup } from '@cloudflare/sandbox';
-import type { CiBindings, SourceControlCheckout } from '@cloudflare/ci/worker';
+import type {
+  CiBindings,
+  OutputHandle,
+  SourceControlCheckout,
+} from '@cloudflare/ci/worker';
 import { shellQuote, slugify } from './utils';
 
 const WORKSPACE_DIR = '/workspace';
@@ -24,13 +28,13 @@ type SeedableSandbox = {
 export type HealingSandboxOptions = {
   id: string;
   source: SourceControlCheckout;
-  snapshot?: DirectoryBackup;
+  inputs: OutputHandle[];
 };
 
 export type PushSandboxOptions = {
   id: string;
   source: SourceControlCheckout;
-  snapshot: DirectoryBackup;
+  checkpoint: DirectoryBackup;
 };
 
 export async function openHealingSandbox(
@@ -96,7 +100,7 @@ export async function openPushSandbox(
   );
 
   try {
-    await sandbox.restoreBackup(options.snapshot);
+    await sandbox.restoreBackup(options.checkpoint);
     const result = await sandbox.exec(
       preparePushScript(options.source.remote, options.source.sha),
       {
@@ -131,18 +135,25 @@ function healingSandboxId(prefix: 'heal' | 'push', runId: string) {
 
 export async function seedHealingSandbox(
   sandbox: SeedableSandbox,
-  { source, snapshot }: Omit<HealingSandboxOptions, 'id'>
+  { source, inputs }: Omit<HealingSandboxOptions, 'id'>
 ) {
   if (source.kind !== 'git') {
     throw new Error('Healing requires a git source checkout');
   }
 
-  if (snapshot) {
-    await sandbox.restoreBackup(snapshot);
+  for (const input of inputs) {
+    // eslint-disable-next-line no-await-in-loop -- Input order defines filesystem overlays.
+    await sandbox.restoreBackup({
+      id: input.id,
+      dir: input.path,
+      ...(input.localBucket === undefined
+        ? {}
+        : { localBucket: input.localBucket }),
+    });
   }
 
   const result = await sandbox.exec(
-    seedScript(source.remote, source.sha, snapshot !== undefined),
+    seedScript(source.remote, source.sha, inputs.length > 0),
     {
       cwd: '/',
       timeout: SOURCE_TIMEOUT_MS,

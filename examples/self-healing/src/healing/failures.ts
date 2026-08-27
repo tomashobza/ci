@@ -13,7 +13,7 @@ export function enrichFailure({
 }: {
   failure: {
     diagnostics: CiRunnerFailureDiagnostics;
-    snapshot?: HealFailure['snapshot'];
+    inputs: HealFailure['inputs'];
   };
   event: WorkflowEvent<CiParams<CloudflareArtifacts>>;
   baseBranch: string;
@@ -28,7 +28,7 @@ export function enrichFailure({
     },
     baseBranch,
     failures: failure.diagnostics.failures,
-    ...(failure.snapshot === undefined ? {} : { snapshot: failure.snapshot }),
+    inputs: [...failure.inputs],
     verificationCommands: failure.diagnostics.runners.map(
       ({ command, cwd }) => ({
         command,

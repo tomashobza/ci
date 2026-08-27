@@ -17,22 +17,46 @@ export class CI extends CIWorkflow<GitHub, Bindings> {
     _step: WorkflowStep,
     ci: CiContext
   ): Promise<void> {
-    const deps = await ci.runner({
+    const checkout = await ci.checkout();
+    const [source] = checkout.outputs;
+
+    const install = await ci.runner({
       name: 'install',
       command: 'npm ci',
-      cache: { inputs: ['package.json', 'package-lock.json'] },
+      inputs: [source],
+      outputs: [{ path: 'node_modules' }],
+      key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']),
     });
+    const [dependencies] = install.outputs;
+    const workspace = [source, dependencies];
 
     await Promise.all([
-      deps.runner({ name: 'lint', command: 'npm run lint' }),
-      deps.runner({ name: 'test', command: 'npm run test' }),
-      deps.runner({ name: 'typecheck', command: 'npm run typecheck' }),
-      deps.runner({ name: 'build', command: 'npm run build' }),
+      ci.runner({
+        name: 'lint',
+        command: 'npm run lint',
+        inputs: workspace,
+      }),
+      ci.runner({
+        name: 'test',
+        command: 'npm run test',
+        inputs: workspace,
+      }),
+      ci.runner({
+        name: 'typecheck',
+        command: 'npm run typecheck',
+        inputs: workspace,
+      }),
+      ci.runner({
+        name: 'build',
+        command: 'npm run build',
+        inputs: workspace,
+      }),
     ]);
 
-    await deps.runner({
+    await ci.runner({
       name: 'deploy',
       command: 'npm exec wrangler deploy',
+      inputs: workspace,
       cloudflareCredentials: {
         accountId: this.env.CLOUDFLARE_DEPLOY_ACCOUNT_ID,
       },

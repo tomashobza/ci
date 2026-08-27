@@ -8,6 +8,9 @@ export {
   isCiRunnerFailure,
 } from './pipeline';
 export type {
+  CacheKeyContext,
+  CacheKeyValue,
+  CheckoutOptions,
   CiContext,
   CiParams,
   CiRunnerFailureDiagnostics,
@@ -17,5 +20,9 @@ export type {
   CloudflareArtifactsPushEvent,
   GitHub,
   GitHubEvent,
+  OutputDeclaration,
+  OutputHandle,
+  RunnerCacheKey,
   RunnerConfig,
+  RunnerOptions,
 } from './pipeline';

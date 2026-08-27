@@ -2,54 +2,67 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { z } from 'zod';
-import type {
-  CiRunStepInput,
-  CiRunStepOutput,
-  SourceControlProviderDefinition,
-} from '../pipeline';
-import {
-  lookupSnapshotCache,
-  publishSnapshotCache,
-  resolveCacheKey,
-} from './cache';
 import type { Bindings } from '../env';
-import { SandboxRunner } from './runners/sandbox';
+import type { SourceControlProviderDefinition } from '../pipeline';
 import type {
-  SourceControlCheckout,
   SourceControlProvider,
   SourceControlSource,
 } from '../source-control';
 import type { SourceControlAdapter } from '../source-control-adapter';
 import {
+  lookupStepOutputCache,
+  publishStepOutputCache,
+  resolveStepCacheKey,
+} from './cache';
+import {
+  identifyOutputs,
+  normalizeOutputPath,
+  type OutputDeclaration,
+  type OutputHandle,
+} from './output';
+import { SandboxRunner } from './runners/sandbox';
+import {
   withStepNotification,
   type CompletedStepExecution,
   type StepExecution,
+  type StepResult,
 } from './step-notification';
 
-const DEFAULT_SNAPSHOT_TTL_SECONDS = 30 * 24 * 60 * 60;
+const DEFAULT_OUTPUT_TTL_SECONDS = 30 * 24 * 60 * 60;
 const cloudflareCredentialsSchema = z.union([
   z.literal(true),
   z.object({ accountId: z.string().min(1) }),
 ]);
 
+export type CiRunStepInput = {
+  label: string;
+  command: string;
+  cwd?: string;
+  commandTimeoutMs?: number;
+  provider: string;
+  providerData: unknown;
+  source: { owner: string; repo: string; ref?: string; sha: string };
+  instanceId: string;
+  attempt?: number;
+  inputs?: OutputHandle[];
+  outputs: OutputDeclaration[];
+  key?: string;
+  outputTtlSeconds?: number;
+  cloudflareCredentials?: boolean | { accountId: string };
+  env?: Record<string, string>;
+  secrets?: string[];
+};
+
+export type CiRunStepResult = StepResult;
+
 type PreparedStep = {
-  // The commit identity ({ owner, repo, sha, providerData }) passed to provider
-  // methods (checkout, cache fingerprint, credentials, notifications).
   source: SourceControlSource;
-  // The materialization instructions derived from `source` via
-  // getSourceCheckout; consumed by the Sandbox runner to fetch the workspace.
-  checkout: SourceControlCheckout;
-  cacheKey?: string;
   extraEnv: Record<string, string>;
 };
 
 /**
- * Runs one CI runner inside the current Workflow version.
- * A valid cache entry skips the command and returns its Snapshot as a success.
- * Otherwise, it resolves checkout data and requested secrets, runs the command
- * in Sandbox, and reports the result.
- * Running inside the versioned Workflow means only its configured pipeline can
- * request Worker secrets.
+ * Runs one explicit-output step. A valid output manifest skips the command;
+ * otherwise all declared outputs are regenerated and published together.
  */
 export async function runCiStep<
   TProvider extends SourceControlProviderDefinition,
@@ -57,7 +70,7 @@ export async function runCiStep<
   env: Bindings,
   sourceControl: SourceControlAdapter<TProvider>,
   input: CiRunStepInput
-): Promise<CiRunStepOutput> {
+): Promise<CiRunStepResult> {
   sourceControl.assertSource({
     provider: input.provider,
     owner: input.source.owner,
@@ -65,6 +78,10 @@ export async function runCiStep<
   });
   const sourceControlProvider = sourceControl.create(env);
   const prepared = await prepareStep(env, sourceControlProvider, input);
+  const cacheKey = await resolveConfiguredCacheKey(
+    input,
+    Object.keys(prepared.extraEnv)
+  );
   const handle = await sourceControlProvider.startStepNotification({
     source: prepared.source,
     instanceId: input.instanceId,
@@ -79,32 +96,27 @@ export async function runCiStep<
       command: input.command,
       sensitiveValues: Object.values(prepared.extraEnv),
     },
-    () => executeStep(env, input, prepared),
-    (execution) => finalizeStep(env, input, prepared, execution)
+    () => executeStep(env, input, prepared, cacheKey),
+    (execution) => finalizeStep(env, input, cacheKey, execution)
   );
 }
 
-/**
- * Gathers everything a step needs before running: fetches the checkout and
- * cache key from the provider (network), and builds the command env by merging
- * literal env, Cloudflare/source-control credentials, and named Worker secrets.
- * Throws if a requested secret is missing. Mutates only local state.
- */
+/** Prepares a step without materializing source implicitly. */
 async function prepareStep(
   env: Bindings,
   sourceControlProvider: SourceControlProvider,
   input: CiRunStepInput
 ): Promise<PreparedStep> {
-  const source = {
-    ...input.source,
-    providerData: input.providerData,
-  };
-  const checkout = await sourceControlProvider.getSourceCheckout(source);
-  const cacheKey = await resolveStepCacheKey(
-    sourceControlProvider,
-    source,
-    input
-  );
+  const source = { ...input.source, providerData: input.providerData };
+  const extraEnv = resolveStepEnv(env, input);
+  return { source, extraEnv };
+}
+
+/** Builds command environment without exposing values to cache fingerprints. */
+function resolveStepEnv(
+  env: Bindings,
+  input: CiRunStepInput
+): Record<string, string> {
   const extraEnv: Record<string, string> = { ...input.env };
   if (
     input.cloudflareCredentials !== undefined &&
@@ -119,15 +131,6 @@ async function prepareStep(
       extraEnv.CLOUDFLARE_ACCOUNT_ID = credentials.accountId;
     }
   }
-  if (input.sourceControlCredentials) {
-    // copy source control provider env vars to extraEnv
-    Object.assign(
-      extraEnv,
-      await sourceControlProvider.getStepCredentialEnv(source)
-    );
-  }
-
-  // copy the selected secrets from env to extraEnv
   for (const name of input.secrets ?? []) {
     const value = env[name];
     if (typeof value !== 'string') {
@@ -137,144 +140,117 @@ async function prepareStep(
     }
     extraEnv[name] = value;
   }
-
-  return { source, checkout, cacheKey, extraEnv };
+  return extraEnv;
 }
 
-/**
- * Runs the command in a fresh Sandbox, or short-circuits on a cache hit.
- * On a hit it returns the cached snapshot with synthetic logs and no command
- * runs; on a miss it spawns the SandboxRunner (restoring the inherited
- * snapshot) and returns its real output. No persistent writes.
- */
+/** Executes a step or skips it when its complete output set is reusable. */
 async function executeStep(
   env: Bindings,
   input: CiRunStepInput,
-  prepared: PreparedStep
+  prepared: PreparedStep,
+  cacheKey: string | undefined
 ): Promise<StepExecution> {
+  const cached = cacheKey
+    ? await lookupStepOutputCache(env, {
+        key: cacheKey,
+        label: input.label,
+        outputPaths: input.outputs.map((output) => output.path),
+      })
+    : { status: 'miss' as const };
+  if (cached.status === 'hit') {
+    const outputs = cached.outputs;
+    const message =
+      outputs.length === 0
+        ? 'cache hit: step skipped'
+        : `cache hit: reusing ${outputs.length} output${outputs.length === 1 ? '' : 's'}`;
+    return {
+      exitCode: 0,
+      logs: { stdout: message, stderr: '' },
+      preview: { stdout: message, stderr: '' },
+      outputs,
+      skipped: true,
+      cacheHit: true,
+    };
+  }
+
   const runner = new SandboxRunner(env);
-  const runInput = {
+  const result = await runner.run({
     label: input.label,
     command: input.command,
     cwd: input.cwd,
     timeoutMs: input.commandTimeoutMs,
-    source: prepared.checkout,
-    ttlSeconds: input.snapshotTtlSeconds ?? DEFAULT_SNAPSHOT_TTL_SECONDS,
+    ttlSeconds: input.outputTtlSeconds ?? DEFAULT_OUTPUT_TTL_SECONDS,
     extraEnv: prepared.extraEnv,
-  };
-
-  const cache = prepared.cacheKey
-    ? await lookupSnapshotCache(env, {
-        key: prepared.cacheKey,
-        label: input.label,
-      })
-    : { status: 'miss' as const };
-  if (cache.status === 'hit') {
-    // The cache only stores the workspace snapshot, not run output, so there is
-    // no original preview/logs to replay; synthesize a placeholder message.
-    // TODO: consider persisting the preview in the pointer to return real logs.
-    const message = `cache hit: reusing ${cache.snapshot.id}`;
-    const execution = {
-      exitCode: 0,
-      logs: { stdout: message, stderr: '' },
-      preview: { stdout: message, stderr: '' },
-      // A hit gives us both: the backup to restore (snapshot) and the pointer
-      // metadata that found it (cachePointer). Distinct roles, same origin.
-      snapshot: cache.snapshot,
-      cachePointer: cache.cachePointer,
-      cacheHit: true,
-    } satisfies StepExecution;
-    return execution;
+    inputs: input.inputs,
+    outputPaths: input.outputs.map((output) => output.path),
+  });
+  if (!Array.isArray(result.outputs)) {
+    throw new Error(`${input.label} did not produce its declared outputs`);
   }
-
-  const result = await runner.run({ ...runInput, restore: input.snapshot });
   return {
     exitCode: result.exitCode,
     logs: result.logs,
     preview: result.preview,
-    snapshot: result.snapshot,
+    outputs: await identifyOutputs(result.outputs, cacheKey),
+    skipped: false,
     cacheHit: false,
   };
 }
 
-/**
- * Publishes the deterministic cache pointer for the step's workspace backup when
- * eligible, as a side effect. No-op for uncacheable steps and cache hits (which
- * already carry a pointer); otherwise calls publishSnapshotCache to write the R2
- * pointer and attaches the resulting pointer metadata to the returned execution.
- * The backup itself is created by the sandbox runner, not here.
- */
+/** Publishes every output generated by an executed step. */
 async function finalizeStep(
   env: Bindings,
   input: CiRunStepInput,
-  prepared: PreparedStep,
+  cacheKey: string | undefined,
   execution: CompletedStepExecution
 ): Promise<CompletedStepExecution> {
-  if (!prepared.cacheKey || execution.cachePointer) {
+  if (execution.skipped || !cacheKey) {
     return execution;
   }
-  // Write the small JSON pointer at the deterministic cache key. It records the
-  // randomly generated id of the sandbox workspace backup so a future run can
-  // rediscover it; the backup already exists, we only add the indirection.
-  const cachePointer = await publishSnapshotCache(env, {
-    key: prepared.cacheKey,
+  if (execution.outputs.length !== input.outputs.length) {
+    throw new Error(
+      `${input.label} produced ${execution.outputs.length} outputs; expected ${input.outputs.length}`
+    );
+  }
+  const expectedPaths = input.outputs.map((output) => output.path);
+  if (
+    execution.outputs.some(
+      (output, index) =>
+        output.path !== normalizeOutputPath(expectedPaths[index]!)
+    )
+  ) {
+    throw new Error(`${input.label} produced outputs at unexpected paths`);
+  }
+  await publishStepOutputCache(env, {
+    key: cacheKey,
     label: input.label,
-    snapshot: execution.snapshot,
+    outputs: execution.outputs,
     producedBySha: input.source.sha,
+    ttlSeconds: input.outputTtlSeconds ?? DEFAULT_OUTPUT_TTL_SECONDS,
   });
-  return { ...execution, cachePointer };
+  return execution;
 }
 
-/**
- * Computes the content-addressed cache key from the source blob SHAs of the
- * step's cache paths (network: lists tree blobs). Returns undefined when
- * caching is off or the provider can't fingerprint the source; throws when
- * cache paths are configured but empty.
- */
-async function resolveStepCacheKey(
-  sourceControlProvider: SourceControlProvider,
-  source: SourceControlSource,
-  input: CiRunStepInput
-) {
-  if (!input.cachePaths) {
-    return undefined;
+/** Resolves one key for the complete declared output set. */
+function resolveConfiguredCacheKey(
+  input: CiRunStepInput,
+  envNames: string[]
+): Promise<string | undefined> {
+  if (input.key === undefined) {
+    return Promise.resolve(undefined);
   }
-  if (input.cachePaths.length === 0) {
-    throw new Error(`cache(${input.label}): inputs must not be empty`);
+  if (input.key.trim().length === 0) {
+    throw new Error(`runner(${input.label}): key must not be empty`);
   }
-  const blobs = await sourceControlProvider.listTreeBlobs(
-    source,
-    input.cachePaths
-  );
-  if (blobs === null) {
-    console.warn('[cache] source fingerprint unavailable; skipping cache', {
-      label: input.label,
-      provider: input.provider,
-      paths: input.cachePaths,
-    });
-    return undefined;
-  }
-  const scope = `${input.provider}:${input.source.owner}/${input.source.repo}:${input.cacheScope ?? input.source.ref ?? input.source.sha}`;
-  const cacheKey = await resolveCacheKey({
-    // Scope writable caches by ref so an untrusted branch cannot publish a
-    // workspace later restored by the default branch. Pull requests use their
-    // synthetic refs/pull/<number>/head scope; ref-less events fall back to SHA.
-    repo: scope,
+  return resolveStepCacheKey({
+    repository: `${input.provider}:${input.source.owner}/${input.source.repo}`,
     label: input.label,
     command: input.command,
     cwd: input.cwd,
-    env: input.env,
-    paths: input.cachePaths,
-    blobs,
+    envNames,
+    outputPaths: input.outputs.map((output) => output.path),
+    key: input.key,
   });
-  console.log('[cache] key computed', {
-    label: input.label,
-    cacheKey,
-    scope,
-    paths: input.cachePaths,
-    matchedBlobs: blobs.map((blob) => `${blob.path}:${blob.sha}`),
-  });
-  return cacheKey;
 }
 
 function deploymentApiToken(env: Bindings, label: string): string {
@@ -287,10 +263,7 @@ function deploymentApiToken(env: Bindings, label: string): string {
   return token;
 }
 
-/**
- * Validates the runner's cloudflareCredentials option and returns the optional
- * accountId. Pure; throws when the value is neither true nor an accountId.
- */
+/** Validates the runner's Cloudflare credential request. */
 function normalizeCloudflareCredentials(
   value: CiRunStepInput['cloudflareCredentials'],
   label: string

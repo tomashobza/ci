@@ -1,16 +1,19 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { SourceControlCheckout } from '../../source-control';
+import type { CapturedOutput, OutputHandle } from '../output';
 
 export type RunStepInput = {
   label: string;
   command: string;
   cwd?: string;
   timeoutMs?: number;
-  source: SourceControlCheckout;
   extraEnv?: Record<string, string>;
-  // Snapshot TTL in seconds. Omitted falls back to the sandbox default (3 days).
+  // Explicit outputs restored in order before the command.
+  inputs?: OutputHandle[];
+  // Relative workspace directories captured after successful execution.
+  outputPaths: string[];
+  // Output TTL in seconds. Omitted falls back to the Sandbox default (3 days).
   ttlSeconds?: number;
 };
 
@@ -23,11 +26,11 @@ export type RunOutput = {
   preview: { stdout: string; stderr: string };
 };
 
-export type RunStepResult<S> = RunOutput & {
-  snapshot?: S;
+export type RunStepResult = RunOutput & {
+  outputs: CapturedOutput[];
 };
 
-export interface Runner<S> {
+export interface Runner {
   readonly name: string;
-  run(input: RunStepInput & { restore?: S }): Promise<RunStepResult<S>>;
+  run(input: RunStepInput): Promise<RunStepResult>;
 }

@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { CiRunnerFailure } from './failures';
-import type { CiRunnerResult, DirectoryBackup, RunnerOptions } from './types';
+import type { CiRunnerResult, OutputHandle, RunnerOptions } from './types';
 
 type RunnerInvocation = Pick<RunnerOptions, 'name' | 'command' | 'cwd'>;
 
 /**
- * Tracks concurrent and chained runners in one pipeline run.
+ * Tracks concurrent and dynamically started runners in one pipeline run.
  * After a failure, it waits for active runners and reports the earliest-started
  * failed runner with diagnostics for every failure that completed.
  */
@@ -19,10 +19,11 @@ export class RunnerGroup {
 
   run(
     options: RunnerOptions,
-    inherited: DirectoryBackup | undefined,
+    inputs: OutputHandle[],
     execute: () => Promise<CiRunnerResult>
   ): Promise<CiRunnerResult> {
     const runner = runnerInvocation(options);
+    const runnerInputs = [...inputs];
     const order = this.nextOrder++;
     this.invocations.push(runner);
 
@@ -31,7 +32,7 @@ export class RunnerGroup {
         cause,
         order,
         runner,
-        snapshot: inherited,
+        inputs: runnerInputs,
       });
       this.failures.push(failure);
       throw failure;
@@ -51,7 +52,7 @@ export class RunnerGroup {
 
   private async settle(requestedFailure: CiRunnerFailure): Promise<never> {
     while (this.active.size > 0) {
-      // Runners can chain another runner while the current active set settles.
+      // Pipeline continuations can start another runner while active work settles.
       // eslint-disable-next-line no-await-in-loop
       await Promise.allSettled([...this.active]);
     }

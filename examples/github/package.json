@@ -26,7 +26,7 @@
   "cloudflare": {
     "bindings": {
       "BACKUP_BUCKET": {
-        "description": "R2 bucket used to store workspace Snapshots between runners."
+        "description": "R2 bucket used to store declared runner outputs."
       },
       "BACKUP_BUCKET_NAME": {
         "description": "Use the same name as the `BACKUP_BUCKET` R2 bucket."
@@ -44,10 +44,10 @@
         "description": "Cloudflare API token used by pipeline deployments. Create one from the [API Tokens page](https://dash.cloudflare.com/profile/api-tokens)."
       },
       "R2_ACCESS_KEY_ID": {
-        "description": "R2 access key ID used by Sandbox to save workspace Snapshots."
+        "description": "R2 access key ID used by Sandbox to save runner outputs."
       },
       "R2_SECRET_ACCESS_KEY": {
-        "description": "R2 secret access key used by Sandbox to save workspace Snapshots."
+        "description": "R2 secret access key used by Sandbox to save runner outputs."
       }
     }
   },

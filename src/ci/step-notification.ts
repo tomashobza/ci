@@ -1,28 +1,31 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import type {
-  CacheSnapshotPointer,
-  CiRunStepOutput,
-  CiRunnerLogs,
-  DirectoryBackup,
-} from '../pipeline';
+import type { CiRunnerLogs } from '../pipeline';
 import type { StepNotificationHandle } from '../source-control';
+import type { OutputHandle } from './output';
 
 export type StepExecution = {
   exitCode: number;
   logs: CiRunnerLogs;
   preview: { stdout: string; stderr: string };
-  // The restorable workspace backup (always produced on success), kept separate
-  // from the cache pointer below: `snapshot` is the thing you restore,
-  // `cachePointer` is only bookkeeping for the deterministic cache indirection.
-  snapshot?: DirectoryBackup;
-  cachePointer?: CacheSnapshotPointer;
+  outputs: OutputHandle[];
+  skipped: boolean;
   cacheHit: boolean;
 };
 
-export type CompletedStepExecution = StepExecution & {
-  snapshot: DirectoryBackup;
+export type CompletedStepExecution = StepExecution;
+
+export type StepResult = Pick<
+  CompletedStepExecution,
+  'exitCode' | 'logs' | 'outputs' | 'skipped'
+>;
+
+type NotificationInput = {
+  handle: StepNotificationHandle | null;
+  label: string;
+  command: string;
+  sensitiveValues: string[];
 };
 
 /**
@@ -31,17 +34,12 @@ export type CompletedStepExecution = StepExecution & {
  * Reporting and cleanup errors do not replace the original runner failure.
  */
 export async function withStepNotification(
-  input: {
-    handle: StepNotificationHandle | null;
-    label: string;
-    command: string;
-    sensitiveValues: string[];
-  },
+  input: NotificationInput,
   execute: () => Promise<StepExecution>,
   finalize: (
     execution: CompletedStepExecution
   ) => Promise<CompletedStepExecution>
-): Promise<CiRunStepOutput> {
+): Promise<StepResult> {
   const startedAt = Date.now();
   let execution: StepExecution | undefined;
 
@@ -56,13 +54,7 @@ export async function withStepNotification(
         `${input.label} failed with exit code ${execution.exitCode}\n=== stdout ===\n${stdout}\n=== stderr ===\n${stderr}`
       );
     }
-    if (!execution.snapshot) {
-      throw new Error(`${input.label} did not produce a workspace snapshot`);
-    }
-    const completed = await finalize({
-      ...execution,
-      snapshot: execution.snapshot,
-    });
+    const completed = await finalize(execution);
     execution = completed;
 
     await input.handle?.succeed({
@@ -75,8 +67,8 @@ export async function withStepNotification(
     return {
       exitCode: completed.exitCode,
       logs: completed.logs,
-      snapshot: completed.snapshot,
-      cachePointer: completed.cachePointer,
+      outputs: completed.outputs,
+      skipped: completed.skipped,
     };
   } catch (error) {
     const safeError = sanitizeError(error, input.sensitiveValues);
@@ -103,8 +95,6 @@ export async function withStepNotification(
   }
 }
 
-// Redacts both log streams before they leave the engine. Presentation (framing,
-// truncation, markdown) is the provider's job.
 function redactPreview(
   logs: { stdout: string; stderr: string },
   sensitiveValues: string[] = []

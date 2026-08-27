@@ -2,8 +2,8 @@ import { CIWorkflow, isCiRunnerFailure } from '@cloudflare/ci';
 import type {
   CiContext,
   CiParams,
-  CiRunnerResult,
   CloudflareArtifacts,
+  OutputHandle,
 } from '@cloudflare/ci';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import { getAgentByName } from 'agents';
@@ -23,19 +23,42 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
     step: WorkflowStep,
     ci: CiContext
   ): Promise<void> {
-    let deps: CiRunnerResult;
+    const checkout = await ci.checkout();
+    const [source] = checkout.outputs;
+
+    let dependencies: OutputHandle;
     try {
-      deps = await ci.runner({
+      const install = await ci.runner({
         name: 'install',
         command: 'npm ci',
-        cache: { inputs: ['package.json', 'package-lock.json'] },
+        inputs: [source],
+        outputs: [{ path: 'node_modules' }],
+        key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']),
       });
+      [dependencies] = install.outputs;
+      const workspace = [source, dependencies];
 
       await Promise.all([
-        deps.runner({ name: 'lint', command: 'npm run lint' }),
-        deps.runner({ name: 'test', command: 'npm run test' }),
-        deps.runner({ name: 'typecheck', command: 'npm run typecheck' }),
-        deps.runner({ name: 'build', command: 'npm run build' }),
+        ci.runner({
+          name: 'lint',
+          command: 'npm run lint',
+          inputs: workspace,
+        }),
+        ci.runner({
+          name: 'test',
+          command: 'npm run test',
+          inputs: workspace,
+        }),
+        ci.runner({
+          name: 'typecheck',
+          command: 'npm run typecheck',
+          inputs: workspace,
+        }),
+        ci.runner({
+          name: 'build',
+          command: 'npm run build',
+          inputs: workspace,
+        }),
       ]);
     } catch (failure) {
       if (!isCiRunnerFailure(failure)) {
@@ -43,7 +66,9 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
       }
       const baseBranch = event.payload.branch;
       if (!baseBranch) {
-        throw new Error('Cannot heal a run without a base branch');
+        throw new Error('Cannot heal a run without a base branch', {
+          cause: failure,
+        });
       }
 
       const healed = await step.do(
@@ -66,9 +91,10 @@ export class CI extends CIWorkflow<CloudflareArtifacts, Bindings> {
       throw new CiRunFailedWithFix(failure, healed);
     }
 
-    await deps.runner({
+    await ci.runner({
       name: 'deploy',
       command: 'npm exec wrangler deploy',
+      inputs: [source, dependencies],
       cloudflareCredentials: {
         accountId: this.env.CLOUDFLARE_DEPLOY_ACCOUNT_ID,
       },

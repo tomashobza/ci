@@ -8,9 +8,12 @@ import {
   type SourceControlEvent,
   type SourceControlEventInput,
   type SourceControlSource,
-  type SourceControlTreeBlob,
 } from '../source-control';
-import { listGitHubTreeBlobs } from './api';
+import {
+  githubFilesCacheKey,
+  listGitHubTreeBlobs,
+  type GitHubTreeBlob,
+} from './api';
 import {
   mapGitHubPushEventToCiParams,
   parseGitHubPushEvent,
@@ -62,13 +65,18 @@ export class GitHubSourceControlProvider extends SourceControlProvider<GitHub> {
   async listTreeBlobs(
     source: SourceControlSource,
     paths: string[]
-  ): Promise<SourceControlTreeBlob[] | null> {
+  ): Promise<GitHubTreeBlob[] | null> {
     this.assertRepository(source.owner, source.repo);
     try {
       return await listGitHubTreeBlobs(this.fetcher, source, paths);
     } catch {
       return null;
     }
+  }
+
+  fileHash(source: SourceControlSource, files: string[]) {
+    this.assertRepository(source.owner, source.repo);
+    return githubFilesCacheKey(this.fetcher, source, files);
   }
 
   async getStepCredentialEnv(source: SourceControlSource) {

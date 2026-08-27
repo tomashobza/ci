@@ -20,27 +20,13 @@ describe('withStepNotification', () => {
     ).resolves.toEqual({
       exitCode: 0,
       logs: execution.logs,
-      snapshot: execution.snapshot,
-      cachePointer: undefined,
+      outputs: execution.outputs,
+      skipped: false,
     });
     expect(handle.succeed).toHaveBeenCalledWith(
       expect.objectContaining({ cacheHit: true, command: 'pnpm test' })
     );
     expect(handle.fail).not.toHaveBeenCalled();
-  });
-
-  it('reports a successful execution without a snapshot as a failure', async () => {
-    const handle = notificationHandle();
-
-    await expect(
-      withStepNotification(
-        notificationInput(handle),
-        () => Promise.resolve(successfulExecution({ snapshot: undefined })),
-        passthrough
-      )
-    ).rejects.toThrow('test did not produce a workspace snapshot');
-    expect(handle.succeed).not.toHaveBeenCalled();
-    expect(handle.fail).toHaveBeenCalledOnce();
   });
 
   it('reports a rejected success notification as a step failure', async () => {
@@ -73,6 +59,8 @@ describe('withStepNotification', () => {
           exitCode: 1,
           logs: { stdout, stderr: '' },
           preview,
+          outputs: [],
+          skipped: false,
           cacheHit: false,
         }),
       passthrough
@@ -105,6 +93,8 @@ describe('withStepNotification', () => {
             exitCode: 1,
             logs: { stdout, stderr: '' },
             preview: { stdout: '', stderr: 'command failed' },
+            outputs: [],
+            skipped: false,
             cacheHit: false,
           }),
         passthrough
@@ -172,7 +162,10 @@ function successfulExecution(
     exitCode: 0,
     logs: { stdout: 'ok', stderr: '' },
     preview: { stdout: 'ok', stderr: '' },
-    snapshot: { id: 'backup-1', dir: '/workspace' },
+    outputs: [
+      { id: 'backup-1', path: '/workspace', identity: 'source-identity' },
+    ],
+    skipped: false,
     cacheHit: false,
     ...overrides,
   };

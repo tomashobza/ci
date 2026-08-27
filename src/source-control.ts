@@ -19,38 +19,6 @@ export type SourceControlSource = {
   providerData: unknown;
 };
 
-export type SourceControlTreeBlob = { path: string; sha: string };
-
-export function matchSourceControlTreeBlobs(
-  tree: SourceControlTreeBlob[],
-  patterns: string[]
-): SourceControlTreeBlob[] {
-  const regexps = patterns.map(globToRegExp);
-  return tree.filter((entry) => regexps.some((re) => re.test(entry.path)));
-}
-
-// `*` matches within a path segment; `**` matches across segments.
-function globToRegExp(glob: string): RegExp {
-  let pattern = '^';
-  for (let index = 0; index < glob.length; index++) {
-    const char = glob[index];
-    if (char === '*' && glob[index + 1] === '*') {
-      if (glob[index + 2] === '/') {
-        pattern += '(?:.*/)?';
-        index += 2;
-      } else {
-        pattern += '.*';
-        index++;
-      }
-    } else if (char === '*') {
-      pattern += '[^/]*';
-    } else {
-      pattern += char.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-    }
-  }
-  return new RegExp(`${pattern}$`);
-}
-
 export type SourceControlPushCredentials = {
   remote: string;
   token: string;
@@ -144,19 +112,12 @@ export abstract class SourceControlProvider<
     source: SourceControlSource
   ): Promise<SourceControlCheckout>;
 
-  /**
-   * Lists content hashes for source files matching the cache input paths.
-   * Returns null when the provider cannot safely fingerprint the source.
-   */
-  abstract listTreeBlobs(
-    source: SourceControlSource,
-    paths: string[]
-  ): Promise<SourceControlTreeBlob[] | null>;
-
-  /** Returns provider credentials explicitly requested by a runner. */
-  abstract getStepCredentialEnv(
-    source: SourceControlSource
-  ): Promise<Record<string, string>>;
+  /** Hashes exact source files at the event revision for cache-key resolution. */
+  fileHash(_source: SourceControlSource, _files: string[]): Promise<string> {
+    return Promise.reject(
+      new Error('Source-control provider does not support file hashing')
+    );
+  }
 
   /** Returns credentials that can push a verified Fix Branch. */
   getPushCredentials(
