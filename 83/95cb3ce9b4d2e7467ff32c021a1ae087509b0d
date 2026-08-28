@@ -1,0 +1,33 @@
+docs/adr/0003-cache-runner-output-sets-as-manifests.md
+  s_21a69717618546::t_c651f38c6bfd19 9
+docs/plans/cache-key-composition-and-completion-markers.md
+  s_21a69717618546::t_766e81bbb1b57e 16,150,280,311
+docs/plans/step-level-output-cache.md
+  s_21a69717618546::t_735967dfb908fb 26,33-34,41-43,145,159,163
+examples/artifacts/Dockerfile
+  s_21a69717618546::t_6ba82e165e92d7 1
+examples/artifacts/pnpm-lock.yaml
+  s_21a69717618546::t_d918a652210304 1-1547
+examples/artifacts/tsconfig.json
+  s_21a69717618546::t_be1d47b3c2d40f 1-21
+examples/artifacts/worker-configuration.d.ts
+  s_21a69717618546::t_158ecd61c79e17 1-24
+examples/self-healing/src/healing/healer.test.ts
+  s_21a69717618546::t_2c997df1f007b2 116,216
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "8395cb3ce9b4d2e7467ff32c021a1ae087509b0d",
+  "prompts": {},
+  "sessions": {
+    "s_21a69717618546": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a01eba-e7b3-7b70-838c-36a45beff098",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Tomáš Hobza <hobza.tomas@gmail.com>"
+    }
+  }
+}
