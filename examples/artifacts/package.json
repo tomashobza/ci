@@ -12,7 +12,7 @@
     "cf-typegen": "wrangler types --include-runtime false --strict-vars false --env-interface CloudflareBindings"
   },
   "dependencies": {
-    "@cloudflare/ci": "^0.1.0",
+    "@cloudflare/ci": "github:tomashobza/ci#8395cb3ce9b4d2e7467ff32c021a1ae087509b0d",
     "hono": "^4.10.3"
   },
   "devDependencies": {
