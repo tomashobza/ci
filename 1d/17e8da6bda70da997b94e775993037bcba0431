@@ -1,0 +1,23 @@
+examples/artifacts/pnpm-lock.yaml
+  s_21a69717618546::t_c32a5bde74ce53 9-10,1537-1549
+examples/github/pnpm-lock.yaml
+  s_21a69717618546::t_7f5664fc4087c7 9-10,1528-1529
+examples/self-healing/pnpm-lock.yaml
+  s_21a69717618546::t_4aba8a43a337d3 9-10,4289-4301
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "1d17e8da6bda70da997b94e775993037bcba0431",
+  "prompts": {},
+  "sessions": {
+    "s_21a69717618546": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a01eba-e7b3-7b70-838c-36a45beff098",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Tomáš Hobza <hobza.tomas@gmail.com>"
+    }
+  }
+}
