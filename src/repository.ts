@@ -15,6 +15,7 @@ export type RepositoryCommit = { treeHash: string };
 
 /** Minimal ArtifactsRepo-compatible contract consumed by the CI engine. */
 export type RepositoryHandle = {
+  info(): Promise<{ remote: string }>;
   readCommit(hash: string): Promise<RepositoryCommit | null>;
   readTree(hash: string): Promise<RepositoryTreeEntry[] | null>;
   createToken?(

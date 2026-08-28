@@ -17,6 +17,10 @@ export function githubRepository(
   const fetcher = input.fetcher ?? fetch;
   const source = { owner: input.owner, repo: input.repo };
   return {
+    info: () =>
+      Promise.resolve({
+        remote: `https://github.com/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}.git`,
+      }),
     readCommit: (hash) => readGitHubCommit(fetcher, source, hash),
     readTree: (hash) => readGitHubTree(fetcher, source, hash),
   };

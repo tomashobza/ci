@@ -34,7 +34,9 @@ import { CiRunnerFailure } from './failures';
 abstract class TestBaseWorkflow extends CIWorkflow<CloudflareArtifacts> {
   protected override getProvider() {
     return Promise.resolve({
-      remote: 'https://example.com/repo.git',
+      info: vi.fn().mockResolvedValue({
+        remote: 'https://example.com/repo.git',
+      }),
       readCommit: vi.fn(),
       readTree: vi.fn(),
     });
@@ -586,7 +588,9 @@ describe('CIWorkflow ci.runner', () => {
     const env = fromPartial<Bindings>({
       ARTIFACTS: {
         get: vi.fn().mockResolvedValue({
-          remote: 'https://artifacts.example/repo.git',
+          info: vi.fn().mockResolvedValue({
+            remote: 'https://artifacts.example/repo.git',
+          }),
           createToken,
           revokeToken,
         }),
@@ -613,8 +617,7 @@ describe('CIWorkflow ci.runner', () => {
       expect.objectContaining({
         command: expect.stringContaining('git init -q .'),
         env: {
-          SOURCE_CONTROL_REMOTE:
-            'https://0123456789abcdef0123456789abcdef.artifacts.cloudflare.net/git/cloudflare/example.git',
+          SOURCE_CONTROL_REMOTE: 'https://artifacts.example/repo.git',
           SOURCE_CONTROL_REVISION: event.payload.sha,
           SOURCE_CONTROL_TOKEN: 'read-token',
         },
@@ -671,7 +674,9 @@ describe('CIWorkflow ci.runner', () => {
       fromPartial<Bindings>({
         ARTIFACTS: {
           get: vi.fn().mockResolvedValue({
-            remote: 'https://artifacts.example/repo.git',
+            info: vi.fn().mockResolvedValue({
+              remote: 'https://artifacts.example/repo.git',
+            }),
             readCommit: vi.fn(),
             readTree: vi.fn(),
           }),

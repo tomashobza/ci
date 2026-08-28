@@ -24,6 +24,9 @@ describe('githubRepository', () => {
       fetcher,
     });
 
+    await expect(repository.info()).resolves.toEqual({
+      remote: 'https://github.com/cloudflare/example.git',
+    });
     await expect(repository.readCommit('commit-sha')).resolves.toEqual({
       treeHash: 'root-tree',
     });

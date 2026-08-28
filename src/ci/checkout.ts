@@ -21,9 +21,9 @@ export type PreparedCheckoutRunner = {
 /** Resolves checkout credentials from an Artifacts-shaped repository handle. */
 export async function prepareCheckoutRunner(
   repository: RepositoryHandle,
-  remote: string,
   revision: string
 ): Promise<PreparedCheckoutRunner> {
+  const { remote } = await repository.info();
   const token = await repository.createToken?.(
     'read',
     CHECKOUT_TOKEN_TTL_SECONDS

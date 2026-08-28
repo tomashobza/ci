@@ -5,6 +5,7 @@ import type { RepositoryCommit, RepositoryTreeEntry } from '../repository';
 
 declare global {
   interface ArtifactsRepo {
+    info(): Promise<ArtifactsRepoInfo>;
     readCommit(hash: string): Promise<RepositoryCommit | null>;
     readTree(hash: string): Promise<RepositoryTreeEntry[] | null>;
   }

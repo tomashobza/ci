@@ -60,6 +60,7 @@ function fakeRepository(
   } = {}
 ): RepositoryHandle {
   return {
+    info: vi.fn().mockResolvedValue({ remote: 'https://example.com/repo.git' }),
     readCommit: vi
       .fn()
       .mockResolvedValue(
