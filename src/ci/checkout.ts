@@ -23,13 +23,14 @@ export async function prepareCheckoutRunner(
   repository: RepositoryHandle,
   revision: string
 ): Promise<PreparedCheckoutRunner> {
+  const remote = await repository.remote;
   const token = await repository.createToken?.(
     'read',
     CHECKOUT_TOKEN_TTL_SECONDS
   );
   return {
     env: {
-      SOURCE_CONTROL_REMOTE: repository.remote,
+      SOURCE_CONTROL_REMOTE: remote,
       SOURCE_CONTROL_REVISION: revision,
       ...(token ? { SOURCE_CONTROL_TOKEN: token.plaintext } : {}),
     },
