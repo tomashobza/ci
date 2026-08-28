@@ -113,7 +113,7 @@ describe('HealingAgent', () => {
     });
     const provider = adapter({ getSourceCheckout, createPullRequest });
     class Healer extends HealingAgent {
-      protected override getProvider() {
+      protected override getSourceControl() {
         return provider;
       }
     }
@@ -213,7 +213,7 @@ describe('HealingAgent', () => {
     });
     const provider = adapter({ getPushCredentials });
     class Healer extends HealingAgent {
-      protected override getProvider() {
+      protected override getSourceControl() {
         return provider;
       }
     }

@@ -71,8 +71,10 @@ await ci.runner({
 });
 ```
 
-`ci.checkout()` uses the workflow's source-control provider to obtain
-short-lived checkout credentials and returns a normal one-output runner result.
+`ci.checkout()` resolves the workflow's Artifacts-shaped repository handle
+inside its Workflow step, mints and revokes short-lived checkout credentials,
+and returns a normal one-output runner result. The default instance
+`getProvider(repoName)` returns `this.env.ARTIFACTS.get(repoName)` directly.
 
 Input order controls overlapping restores: restore a parent output such as
 `/workspace` before a child such as `/workspace/node_modules`. One resolved
@@ -81,7 +83,7 @@ handles remain independent, so downstream runners may consume any subset.
 
 ## Cache keys
 
-A runner key receives a provider-aware context inside the runner's existing
+A runner key receives a repository-aware context inside the runner's existing
 Workflow step. Use `ctx.fileHash()` for exact files at the event revision and
 `ctx.hash()` to compose strings with output identities:
 
@@ -114,12 +116,14 @@ original command output.
 
 ## Examples
 
-- [`examples/github`](./examples/github/) is a basic install, check, and deploy
-  pipeline triggered by signed GitHub webhooks.
+- [`examples/artifacts`](./examples/artifacts/) is the primary Artifacts-first
+  install and check pipeline.
+- [`examples/github`](./examples/github/) adapts GitHub to the same repository
+  handle shape for a signed-webhook install, check, and deploy pipeline.
 - [`examples/self-healing`](./examples/self-healing/) adds an application-owned
   Healing Agent that consumes the package's neutral runner-failure diagnostics.
 
-Both examples are self-contained deployable Workers. The Healing Agent, its
+All examples are self-contained deployable Workers. The Healing Agent, its
 tools, and its AI dependencies are not part of `@cloudflare/ci`.
 
 ## Develop

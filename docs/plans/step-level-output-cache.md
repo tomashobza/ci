@@ -18,39 +18,29 @@ This replaces per-output keys because the current execution semantics are alread
 ## Proposed API
 
 ```ts
-const dependenciesKey = await artifactsFilesCacheKey({
-  artifacts: this.env.ARTIFACTS,
-  repository: event.payload.repo,
-  revision: event.payload.sha,
-  files: ['package.json', 'package-lock.json'],
-});
-
 const install = await ci.runner({
   name: 'install',
   command: 'npm ci',
   inputs: [source],
   outputs: [{ path: 'node_modules' }],
-  key: () => dependenciesKey,
+  key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']),
 });
 ```
 
 Arbitrary values are supplied directly:
 
 ```ts
-const clone = await ci.runner({
-  name: 'clone',
-  command: 'git clone ...',
-  outputs: [{ path: './' }],
-  key: () => event.payload.sha,
-});
+const checkout = await ci.checkout();
+const [source] = checkout.outputs;
 ```
 
 The public runner no longer accepts `{ value } | { files }`. Its anonymous key resolver always resolves to a string inside the runner Workflow step.
 
 ## Validation
 
-- A non-empty output list requires a non-empty `key`.
-- Supplying `key` without outputs is invalid.
+- A configured key resolver must return a non-empty string.
+- A key without outputs caches successful completion.
+- Outputs without a key are backed up for explicit consumption but are not cached across runs.
 - No outputs and no key means the command always executes and creates no backups.
 - Output paths are ordered and workspace-relative.
 - Duplicate or overlapping output paths remain legal; restore order defines composition.
@@ -152,7 +142,7 @@ The follow-up design exposes file hashing through the runner key context:
 key: (ctx) => ctx.fileHash(['package.json', 'package-lock.json']);
 ```
 
-The engine uses `getProvider()` to access the event repository and revision. The Artifacts provider delegates to an internal file-hash primitive.
+The engine uses `getProvider()` to access the event repository handle and hashes its immutable commit/tree objects directly.
 
 The helper:
 
@@ -166,11 +156,11 @@ The helper:
 
 This keeps Artifacts-specific traversal behind the provider capability while generic runner orchestration receives only the resolved string.
 
-After the legacy snapshot cache is removed, delete the generic source-provider `listTreeBlobs` cache hook if it has no remaining consumers.
+Repository plugins expose immutable commit/tree reads through the same minimal handle shape.
 
 ## Workflow Durability
 
-The follow-up design places asynchronous key resolution inside the runner's existing Workflow step. Callers use the provider-aware key context rather than creating a separate native step:
+The follow-up design places asynchronous key resolution inside the runner's existing Workflow step. Callers use the repository-aware key context rather than creating a separate native step:
 
 ```ts
 await ci.runner({

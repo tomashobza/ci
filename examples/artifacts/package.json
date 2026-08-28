@@ -1,0 +1,27 @@
+{
+  "name": "@cloudflare/ci-example-artifacts",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "wrangler deploy --dry-run --containers-rollout=none",
+    "dev": "wrangler dev --inspector-port 9233",
+    "deploy": "wrangler deploy",
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "wrangler types --check --include-runtime false --strict-vars false --env-interface CloudflareBindings && tsc --noEmit",
+    "cf-typegen": "wrangler types --include-runtime false --strict-vars false --env-interface CloudflareBindings"
+  },
+  "dependencies": {
+    "@cloudflare/ci": "^0.1.0",
+    "hono": "^4.10.3"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260730.1",
+    "@total-typescript/shoehorn": "^0.1.2",
+    "@types/node": "^24.12.0",
+    "typescript": "6.0.3",
+    "vitest": "^4.1.5",
+    "wrangler": "4.118.0"
+  },
+  "packageManager": "pnpm@8.15.6"
+}

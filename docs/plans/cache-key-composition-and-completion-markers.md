@@ -13,7 +13,7 @@ Make cache dependencies explicit and composable without automatically invalidati
 - A step cache key remains a caller-provided string.
 - Input handles are not automatically included in a step fingerprint.
 - Output handles carry a stable semantic identity that callers can explicitly compose into later keys.
-- A runner key receives a provider-aware context and returns a string or promise inside that runner's Workflow step.
+- A runner key receives a repository-aware context and returns a string or promise inside that runner's Workflow step.
 - A keyed step may produce zero outputs; its empty manifest records successful completion.
 - A step without a key always executes, even when it produces outputs.
 - Cache lookup validates the manifest but does not eagerly verify every Sandbox backup archive.
@@ -147,7 +147,7 @@ type RunnerOptions = {
 Behavior:
 
 1. Absence of `key` disables cross-run caching for the step.
-2. The engine invokes the key function with a provider-aware context inside the runner's existing Workflow step before cache lookup.
+2. The engine invokes the key function with a repository-aware context inside the runner's existing Workflow step before cache lookup.
 3. `ctx.fileHash()` hashes exact files from the event repository and revision through `getProvider()`.
 4. `ctx.hash()` composes strings with output identities, never backup IDs, and sorts canonical parts so argument order is irrelevant.
 5. Generic runner orchestration combines the resolved string with runner name, command, cwd, environment names, and ordered output paths, then hashes the canonical value.
@@ -277,7 +277,7 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 - Derive stable identities for keyed outputs.
 - Derive backup-based identities for unkeyed outputs.
 - Add canonical key-part hashing.
-- Add provider-aware string-or-promise runner key resolvers.
+- Add repository-aware string-or-promise runner key resolvers.
 - Update workflow and failure serialization tests.
 
 ### Phase B: Cache modes and lazy manifests — complete
@@ -308,7 +308,7 @@ Publication trusts successful `createBackup()` calls, validates handle shape and
 
 ### Runner key resolvers
 
-- Return a string or promise from a provider-aware function.
+- Return a string or promise from a repository-aware function.
 - Execute inside the enclosing runner Workflow step.
 - Resolve exact repository files with `ctx.fileHash()`.
 - Compose output identities with order-independent `ctx.hash()` without backup IDs.

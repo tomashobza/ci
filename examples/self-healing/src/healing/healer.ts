@@ -19,7 +19,7 @@ import type { HealInput, HealResult, VerificationCommand } from './types';
 const MAX_CHANGED_PATHS = 100;
 const PIPELINE_VERIFY_TIMEOUT_MS = 10 * 60 * 1000;
 const VERIFY_OUTPUT_LIMIT = 20_000;
-const DEFAULT_PROVIDER = cloudflareArtifacts();
+const DEFAULT_SOURCE_CONTROL = cloudflareArtifacts();
 
 const INSTRUCTIONS = `You are fixing failed CI commands in an isolated repository workspace.
 Diagnose every failure, inspect the source, make the smallest correct change, and use the available tools to validate your work.
@@ -102,8 +102,8 @@ export class HealingAgent extends Think<Bindings> {
     this.steps += 1;
   }
 
-  protected getProvider(): SourceControlAdapter {
-    return DEFAULT_PROVIDER;
+  protected getSourceControl(): SourceControlAdapter {
+    return DEFAULT_SOURCE_CONTROL;
   }
 
   private serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
@@ -135,7 +135,7 @@ export class HealingAgent extends Think<Bindings> {
     failure: HealInput['failure'],
     prompt: string | undefined
   ): Promise<HealResult> {
-    const sourceControl = this.getProvider().create(this.env);
+    const sourceControl = this.getSourceControl().create(this.env);
     const checkout = await sourceControl.getSourceCheckout(failure.source);
     const sandbox = (await openHealingSandbox(this.env, {
       id: failure.runId,
