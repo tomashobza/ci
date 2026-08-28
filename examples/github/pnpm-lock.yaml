@@ -6,8 +6,8 @@ settings:
 
 dependencies:
   '@cloudflare/ci':
-    specifier: github:tomashobza/ci#8395cb3ce9b4d2e7467ff32c021a1ae087509b0d
-    version: github.com/tomashobza/ci/8395cb3ce9b4d2e7467ff32c021a1ae087509b0d
+    specifier: github:tomashobza/ci#78001d7485a69ab07903260fc7204dc30ded76bd
+    version: github.com/tomashobza/ci/78001d7485a69ab07903260fc7204dc30ded76bd
   hono:
     specifier: ^4.10.3
     version: 4.13.0
@@ -1525,8 +1525,8 @@ packages:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
     dev: false
 
-  github.com/tomashobza/ci/8395cb3ce9b4d2e7467ff32c021a1ae087509b0d:
-    resolution: {tarball: https://codeload.github.com/tomashobza/ci/tar.gz/8395cb3ce9b4d2e7467ff32c021a1ae087509b0d}
+  github.com/tomashobza/ci/78001d7485a69ab07903260fc7204dc30ded76bd:
+    resolution: {tarball: https://codeload.github.com/tomashobza/ci/tar.gz/78001d7485a69ab07903260fc7204dc30ded76bd}
     name: '@cloudflare/ci'
     version: 0.1.0
     dependencies:
