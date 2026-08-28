@@ -1,36 +1,42 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { SourceControlCheckout } from '../source-control';
+import type { RepositoryHandle } from '../repository';
+
+const CHECKOUT_TOKEN_TTL_SECONDS = 60 * 60;
+
+export const CHECKOUT_COMMAND = [
+  'git init -q .',
+  'git remote add origin "$SOURCE_CONTROL_REMOTE"',
+  'if [ -n "${SOURCE_CONTROL_TOKEN:-}" ]; then git -c http.extraHeader="Authorization: Bearer $SOURCE_CONTROL_TOKEN" fetch --depth=1 origin "$SOURCE_CONTROL_REVISION"; else git fetch --depth=1 origin "$SOURCE_CONTROL_REVISION"; fi',
+  'git checkout --detach FETCH_HEAD',
+  'rm -rf .git',
+].join(' && ');
 
 export type PreparedCheckoutRunner = {
-  command: string;
   env: Record<string, string>;
+  revokeCredentials(): Promise<void>;
 };
 
-/** Converts provider checkout credentials into an explicit runner command. */
-export function prepareCheckoutRunner(
-  checkout: SourceControlCheckout
-): PreparedCheckoutRunner {
-  if (checkout.kind === 'archive') {
-    return {
-      command:
-        'curl --connect-timeout 10 --max-time 300 --fail --silent --show-error --location "$SOURCE_ARCHIVE_URL" | tar -xz --strip-components=1 -C .',
-      env: { SOURCE_ARCHIVE_URL: checkout.url },
-    };
-  }
+/** Resolves checkout credentials from an Artifacts-shaped repository handle. */
+export async function prepareCheckoutRunner(
+  repository: RepositoryHandle,
+  revision: string
+): Promise<PreparedCheckoutRunner> {
+  const token = await repository.createToken?.(
+    'read',
+    CHECKOUT_TOKEN_TTL_SECONDS
+  );
   return {
-    command: [
-      'git init -q .',
-      'git remote add origin "$SOURCE_CONTROL_REMOTE"',
-      'git -c http.extraHeader="Authorization: Bearer $SOURCE_CONTROL_TOKEN" fetch --depth=1 origin "$SOURCE_CONTROL_REVISION"',
-      'git checkout --detach FETCH_HEAD',
-      'rm -rf .git',
-    ].join(' && '),
     env: {
-      SOURCE_CONTROL_REMOTE: checkout.remote,
-      SOURCE_CONTROL_REVISION: checkout.sha,
-      SOURCE_CONTROL_TOKEN: checkout.token,
+      SOURCE_CONTROL_REMOTE: repository.remote,
+      SOURCE_CONTROL_REVISION: revision,
+      ...(token ? { SOURCE_CONTROL_TOKEN: token.plaintext } : {}),
+    },
+    async revokeCredentials() {
+      if (token && repository.revokeToken) {
+        await repository.revokeToken(token.id);
+      }
     },
   };
 }

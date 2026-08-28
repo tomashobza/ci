@@ -8,7 +8,6 @@ import type {
   CloudflareArtifacts,
   RunnerConfig,
 } from './types';
-import { cloudflareArtifacts } from '../source-control-adapter';
 import type { Bindings } from '../env';
 
 const mocks = vi.hoisted(() => ({
@@ -32,16 +31,17 @@ vi.mock('cloudflare:workers', () => ({
 import { CIWorkflow } from './ci-workflow';
 import { CiRunnerFailure } from './failures';
 
-const testProvider = cloudflareArtifacts({
-  owner: 'cloudflare',
-  repo: 'example',
-});
-
-class TestWorkflow extends CIWorkflow<CloudflareArtifacts> {
-  static override getProvider() {
-    return testProvider;
+abstract class TestBaseWorkflow extends CIWorkflow<CloudflareArtifacts> {
+  protected override getProvider() {
+    return Promise.resolve({
+      remote: 'https://example.com/repo.git',
+      readCommit: vi.fn(),
+      readTree: vi.fn(),
+    });
   }
+}
 
+class TestWorkflow extends TestBaseWorkflow {
   installResult: CiRunnerResult | undefined;
   nativeStep: WorkflowStep | undefined;
 
@@ -76,11 +76,7 @@ class TestWorkflow extends CIWorkflow<CloudflareArtifacts> {
   }
 }
 
-class DataflowWorkflow extends CIWorkflow<CloudflareArtifacts> {
-  static override getProvider() {
-    return testProvider;
-  }
-
+class DataflowWorkflow extends TestBaseWorkflow {
   firstResult: CiRunnerResult | undefined;
 
   protected async pipeline(
@@ -103,11 +99,7 @@ class DataflowWorkflow extends CIWorkflow<CloudflareArtifacts> {
   }
 }
 
-class ParallelWorkflow extends CIWorkflow<CloudflareArtifacts> {
-  static override getProvider() {
-    return testProvider;
-  }
-
+class ParallelWorkflow extends TestBaseWorkflow {
   protected async pipeline(
     _event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
     _step: WorkflowStep,
@@ -120,11 +112,7 @@ class ParallelWorkflow extends CIWorkflow<CloudflareArtifacts> {
   }
 }
 
-class StartedWhileSettlingWorkflow extends CIWorkflow<CloudflareArtifacts> {
-  static override getProvider() {
-    return testProvider;
-  }
-
+class StartedWhileSettlingWorkflow extends TestBaseWorkflow {
   protected async pipeline(
     _event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
     _step: WorkflowStep,
@@ -139,11 +127,7 @@ class StartedWhileSettlingWorkflow extends CIWorkflow<CloudflareArtifacts> {
   }
 }
 
-class ConfigurableWorkflow extends CIWorkflow<CloudflareArtifacts> {
-  static override getProvider() {
-    return testProvider;
-  }
-
+class ConfigurableWorkflow extends TestBaseWorkflow {
   runnerConfig: RunnerConfig = {};
 
   protected async pipeline(
@@ -160,10 +144,6 @@ class ConfigurableWorkflow extends CIWorkflow<CloudflareArtifacts> {
 }
 
 class CheckoutWorkflow extends CIWorkflow<CloudflareArtifacts> {
-  static override getProvider() {
-    return testProvider;
-  }
-
   checkoutResult: CiRunnerResult | undefined;
 
   protected async pipeline(
@@ -176,10 +156,6 @@ class CheckoutWorkflow extends CIWorkflow<CloudflareArtifacts> {
 }
 
 class CacheKeyWorkflow extends CIWorkflow<CloudflareArtifacts> {
-  static override getProvider() {
-    return testProvider;
-  }
-
   resolver = vi.fn().mockResolvedValue('resolved-key');
 
   protected async pipeline(
@@ -207,7 +183,7 @@ class CacheKeyWorkflow extends CIWorkflow<CloudflareArtifacts> {
   }
 }
 
-class ArtifactsWorkflow extends CIWorkflow<CloudflareArtifacts> {
+class ArtifactsWorkflow extends TestBaseWorkflow {
   pipeline = vi.fn<
     (
       event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
@@ -242,29 +218,28 @@ describe('CIWorkflow ci.runner', () => {
   });
 
   it('passes explicit outputs and inputs through Workflow steps', async () => {
-    mocks.runCiStep.mockImplementation(
-      (_env, _provider, { label }: { label: string }) =>
-        Promise.resolve({
-          exitCode: 0,
-          logs: { stdout: `${label} ok`, stderr: '' },
-          outputs:
-            label === 'install'
-              ? [
-                  {
-                    id: 'deps',
-                    path: '/workspace/node_modules',
-                    identity: 'dependencies-identity',
-                  },
-                ]
-              : [
-                  {
-                    id: 'dist',
-                    path: '/workspace/apps/example/dist',
-                    identity: 'dist-identity',
-                  },
-                ],
-          skipped: false,
-        })
+    mocks.runCiStep.mockImplementation((_env, { label }: { label: string }) =>
+      Promise.resolve({
+        exitCode: 0,
+        logs: { stdout: `${label} ok`, stderr: '' },
+        outputs:
+          label === 'install'
+            ? [
+                {
+                  id: 'deps',
+                  path: '/workspace/node_modules',
+                  identity: 'dependencies-identity',
+                },
+              ]
+            : [
+                {
+                  id: 'dist',
+                  path: '/workspace/apps/example/dist',
+                  identity: 'dist-identity',
+                },
+              ],
+        skipped: false,
+      })
     );
     const env = fromPartial<Bindings>({});
     const workflow = new TestWorkflow(fromPartial<ExecutionContext>({}), env);
@@ -287,7 +262,6 @@ describe('CIWorkflow ci.runner', () => {
     expect(mocks.runCiStep).toHaveBeenNthCalledWith(
       1,
       env,
-      TestWorkflow.getProvider(),
       expect.objectContaining({
         label: 'install',
         inputs: undefined,
@@ -298,7 +272,6 @@ describe('CIWorkflow ci.runner', () => {
     expect(mocks.runCiStep).toHaveBeenNthCalledWith(
       2,
       env,
-      TestWorkflow.getProvider(),
       expect.objectContaining({
         label: 'build',
         cwd: 'apps/example',
@@ -342,23 +315,22 @@ describe('CIWorkflow ci.runner', () => {
   });
 
   it('passes a result handle explicitly to a later runner', async () => {
-    mocks.runCiStep.mockImplementation(
-      (_env, _provider, { label }: { label: string }) =>
-        Promise.resolve({
-          exitCode: 0,
-          logs: { stdout: '', stderr: '' },
-          outputs:
-            label === 'first'
-              ? [
-                  {
-                    id: 'first-output',
-                    path: '/workspace',
-                    identity: 'first-identity',
-                  },
-                ]
-              : [],
-          skipped: false,
-        })
+    mocks.runCiStep.mockImplementation((_env, { label }: { label: string }) =>
+      Promise.resolve({
+        exitCode: 0,
+        logs: { stdout: '', stderr: '' },
+        outputs:
+          label === 'first'
+            ? [
+                {
+                  id: 'first-output',
+                  path: '/workspace',
+                  identity: 'first-identity',
+                },
+              ]
+            : [],
+        skipped: false,
+      })
     );
     const workflow = new DataflowWorkflow(
       fromPartial<ExecutionContext>({}),
@@ -380,7 +352,6 @@ describe('CIWorkflow ci.runner', () => {
     expect(mocks.runCiStep).toHaveBeenNthCalledWith(
       2,
       expect.anything(),
-      DataflowWorkflow.getProvider(),
       expect.objectContaining({
         label: 'second',
         inputs: [
@@ -448,16 +419,15 @@ describe('CIWorkflow ci.runner', () => {
       path: '/workspace',
       identity: 'source-identity',
     };
-    mocks.runCiStep.mockImplementation(
-      (_env, _provider, { label }: { label: string }) =>
-        label === 'first'
-          ? Promise.resolve({
-              exitCode: 0,
-              logs: { stdout: '', stderr: '' },
-              outputs: [source],
-              skipped: false,
-            })
-          : Promise.reject(new Error('second failed'))
+    mocks.runCiStep.mockImplementation((_env, { label }: { label: string }) =>
+      label === 'first'
+        ? Promise.resolve({
+            exitCode: 0,
+            logs: { stdout: '', stderr: '' },
+            outputs: [source],
+            skipped: false,
+          })
+        : Promise.reject(new Error('second failed'))
     );
     const workflow = new DataflowWorkflow(
       fromPartial<ExecutionContext>({}),
@@ -478,9 +448,8 @@ describe('CIWorkflow ci.runner', () => {
   it('reports parallel failures in declaration order', async () => {
     const first = deferred<never>();
     const second = deferred<never>();
-    mocks.runCiStep.mockImplementation(
-      (_env, _provider, { label }: { label: string }) =>
-        label === 'first' ? first.promise : second.promise
+    mocks.runCiStep.mockImplementation((_env, { label }: { label: string }) =>
+      label === 'first' ? first.promise : second.promise
     );
     const workflow = new ParallelWorkflow(
       fromPartial<ExecutionContext>({}),
@@ -517,14 +486,12 @@ describe('CIWorkflow ci.runner', () => {
 
   it('includes a later failure started while siblings settle', async () => {
     const first = deferred<ReturnType<typeof successfulStep>>();
-    mocks.runCiStep.mockImplementation(
-      (_env, _provider, { label }: { label: string }) => {
-        if (label === 'first') {
-          return first.promise;
-        }
-        return Promise.reject(new Error(`${label} failed`));
+    mocks.runCiStep.mockImplementation((_env, { label }: { label: string }) => {
+      if (label === 'first') {
+        return first.promise;
       }
-    );
+      return Promise.reject(new Error(`${label} failed`));
+    });
     const workflow = new StartedWhileSettlingWorkflow(
       fromPartial<ExecutionContext>({}),
       fromPartial<Bindings>({})
@@ -612,11 +579,17 @@ describe('CIWorkflow ci.runner', () => {
       skipped: false,
     });
     const createToken = vi.fn().mockResolvedValue({
+      id: 'token-id',
       plaintext: 'read-token',
     });
+    const revokeToken = vi.fn().mockResolvedValue(true);
     const env = fromPartial<Bindings>({
       ARTIFACTS: {
-        get: vi.fn().mockResolvedValue({ createToken }),
+        get: vi.fn().mockResolvedValue({
+          remote: 'https://artifacts.example/repo.git',
+          createToken,
+          revokeToken,
+        }),
       },
       CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
     });
@@ -634,14 +607,13 @@ describe('CIWorkflow ci.runner', () => {
       skipped: false,
     });
     expect(createToken).toHaveBeenCalledWith('read', 3600);
+    expect(revokeToken).toHaveBeenCalledWith('token-id');
     expect(mocks.runCiStep).toHaveBeenCalledWith(
       env,
-      testProvider,
       expect.objectContaining({
         command: expect.stringContaining('git init -q .'),
         env: {
-          SOURCE_CONTROL_REMOTE:
-            'https://0123456789abcdef0123456789abcdef.artifacts.cloudflare.net/git/cloudflare/example.git',
+          SOURCE_CONTROL_REMOTE: 'https://artifacts.example/repo.git',
           SOURCE_CONTROL_REVISION: event.payload.sha,
           SOURCE_CONTROL_TOKEN: 'read-token',
         },
@@ -688,7 +660,6 @@ describe('CIWorkflow ci.runner', () => {
     );
     expect(mocks.runCiStep).toHaveBeenCalledWith(
       expect.anything(),
-      expect.anything(),
       expect.objectContaining({ key: expect.stringMatching(/^[a-f\d]{64}$/) })
     );
   });
@@ -696,7 +667,15 @@ describe('CIWorkflow ci.runner', () => {
   it('reports cache-key resolver failures as runner failures', async () => {
     const workflow = new CacheKeyWorkflow(
       fromPartial<ExecutionContext>({}),
-      fromPartial<Bindings>({})
+      fromPartial<Bindings>({
+        ARTIFACTS: {
+          get: vi.fn().mockResolvedValue({
+            remote: 'https://artifacts.example/repo.git',
+            readCommit: vi.fn(),
+            readTree: vi.fn(),
+          }),
+        },
+      })
     );
     workflow.resolver.mockRejectedValue(new Error('Artifacts unavailable'));
 
@@ -709,24 +688,6 @@ describe('CIWorkflow ci.runner', () => {
       runner: { name: 'cache-key-runner', command: 'true' },
       output: 'Artifacts unavailable',
     });
-    expect(mocks.runCiStep).not.toHaveBeenCalled();
-  });
-
-  it('rejects direct runs for another repository', async () => {
-    const workflow = new TestWorkflow(
-      fromPartial<ExecutionContext>({}),
-      fromPartial<Bindings>({})
-    );
-    const otherRepoEvent = {
-      ...event,
-      payload: { ...event.payload, repo: 'other' },
-    } satisfies WorkflowEvent<CiParams<CloudflareArtifacts>>;
-
-    await expect(
-      workflow.run(otherRepoEvent, fromPartial<WorkflowStep>({}))
-    ).rejects.toThrow(
-      'Unsupported CI source: cloudflare-artifacts:cloudflare/other'
-    );
     expect(mocks.runCiStep).not.toHaveBeenCalled();
   });
 

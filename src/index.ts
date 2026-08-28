@@ -1,12 +1,8 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-export {
-  CIWorkflow,
-  cloudflareArtifacts,
-  github,
-  isCiRunnerFailure,
-} from './pipeline';
+export { CIWorkflow, isCiRunnerFailure } from './pipeline';
+export type { RepositoryHandle } from './repository';
 export type {
   CacheKeyContext,
   CacheKeyValue,

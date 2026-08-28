@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import '../artifacts/runtime-types';
 import {
   WorkflowEntrypoint,
   type WorkflowEvent,
@@ -19,13 +20,14 @@ import type {
   StepConfig,
 } from './types';
 import {
-  cloudflareArtifacts,
-  type SourceControlAdapter,
-} from '../source-control-adapter';
+  mapArtifactsPushEventToCiParams,
+  parseArtifactsPushEvent,
+} from '../artifacts/events';
 import type { Bindings } from '../env';
 import { runCiStep, type CiRunStepInput } from '../ci/capabilities';
 import { hashCacheKeyParts } from '../ci/cache-key';
-import { prepareCheckoutRunner } from '../ci/checkout';
+import { CHECKOUT_COMMAND, prepareCheckoutRunner } from '../ci/checkout';
+import { repositoryFilesHash, type RepositoryHandle } from '../repository';
 import { RunnerGroup } from './runner-group';
 
 const DEFAULT_STEP_TIMEOUT_MS = 12 * 60 * 1000;
@@ -44,32 +46,28 @@ type ResolvedRunnerConfig = {
   outputTtlSeconds?: number;
 };
 
-type RunContext = Pick<
-  CiRunStepInput,
-  'provider' | 'providerData' | 'source' | 'instanceId'
->;
+type RunContext = Pick<CiRunStepInput, 'provider' | 'source' | 'instanceId'>;
 
 /**
  * Base class for durable CI pipelines.
  * Each runner is a retried Workflow step with explicit ordered inputs and
- * declared outputs. Subclasses implement `pipeline` and may override
- * `getProvider`.
+ * declared outputs. Subclasses implement `pipeline` and may override the
+ * Artifacts-shaped repository provider.
  */
 export abstract class CIWorkflow<
   TProvider extends SourceControlProviderDefinition = CloudflareArtifacts,
   TBindings extends Bindings = Bindings,
 > extends WorkflowEntrypoint<TBindings, CiWorkflowPayload<TProvider>> {
-  /**
-   * Returns the adapter used for events, checkout, credentials, and reporting.
-   * Subclasses may override this to select another source-control provider.
-   */
-  static getProvider(): SourceControlAdapter<SourceControlProviderDefinition> {
-    return cloudflareArtifacts();
-  }
-
-  private provider(): SourceControlAdapter<TProvider> {
-    const constructor = this.constructor as typeof CIWorkflow;
-    return constructor.getProvider() as SourceControlAdapter<TProvider>;
+  /** Returns the event repository through the canonical ArtifactsRepo shape. */
+  protected async getProvider(
+    repoName: string,
+    _owner: string
+  ): Promise<RepositoryHandle> {
+    const artifacts = this.env.ARTIFACTS;
+    if (!artifacts) {
+      throw new Error('Missing ARTIFACTS binding');
+    }
+    return artifacts.get(repoName);
   }
 
   /**
@@ -80,35 +78,30 @@ export abstract class CIWorkflow<
     event: WorkflowEvent<CiWorkflowPayload<TProvider>>,
     step: WorkflowStep
   ): Promise<{ conclusion: 'success' }> {
-    const provider = this.provider();
-    const payload = await this.normalizePayload(event.payload, provider);
+    const payload = this.normalizePayload(event.payload);
     if (!payload) {
       return { conclusion: 'success' };
     }
-    provider.assertSource(payload);
     const pipelineEvent = { ...event, payload } as WorkflowEvent<
       CiParams<TProvider>
     >;
     await this.pipeline(
       pipelineEvent,
       step,
-      this.ciContext(pipelineEvent, step, provider)
+      this.ciContext(pipelineEvent, step)
     );
     return { conclusion: 'success' };
   }
 
-  private async normalizePayload(
-    payload: Readonly<CiWorkflowPayload<TProvider>>,
-    adapter: SourceControlAdapter<TProvider>
-  ): Promise<CiParams<TProvider> | null> {
+  private normalizePayload(
+    payload: Readonly<CiWorkflowPayload<TProvider>>
+  ): CiParams<TProvider> | null {
     if ('provider' in payload) {
       return payload as unknown as CiParams<TProvider>;
     }
-    const event = await adapter.create(this.env).receiveEvent({
-      body: JSON.stringify(payload),
-      headers: new Headers(),
-    });
-    return event?.type === 'run' ? event.params : null;
+    const event = parseArtifactsPushEvent(JSON.stringify(payload));
+    const params = event ? mapArtifactsPushEventToCiParams(event) : null;
+    return params as CiParams<TProvider> | null;
   }
 
   /**
@@ -123,25 +116,15 @@ export abstract class CIWorkflow<
 
   private ciContext(
     event: WorkflowEvent<CiParams<TProvider>>,
-    step: WorkflowStep,
-    provider: SourceControlAdapter<TProvider>
+    step: WorkflowStep
   ): CiContext {
     const p = event.payload;
     const runContext: RunContext = {
       provider: p.provider,
-      providerData: p.providerData,
       source: { owner: p.owner, repo: p.repo, ref: p.ref, sha: p.sha },
       instanceId: event.instanceId,
     };
     const runners = new RunnerGroup();
-    const source = {
-      ...runContext.source,
-      providerData: p.providerData,
-    };
-    let sourceControl: ReturnType<typeof provider.create> | undefined;
-    const getSourceControl = () =>
-      (sourceControl ??= provider.create(this.env));
-
     const invoke = (options: RunnerOptions): Promise<CiRunnerResult> =>
       runners.run(options, options.inputs ?? [], () => {
         const config = resolveRunnerConfig(options);
@@ -149,10 +132,15 @@ export abstract class CIWorkflow<
           .do(options.name, config.workflow, async (ctx) => {
             const keyContext: CacheKeyContext = Object.freeze({
               hash: (...parts) => hashCacheKeyParts(options.name, parts),
-              fileHash: (files) => getSourceControl().fileHash(source, files),
+              fileHash: async (files) =>
+                repositoryFilesHash(
+                  await this.getProvider(p.repo, p.owner),
+                  p.sha,
+                  files
+                ),
             });
             const key = options.key ? await options.key(keyContext) : undefined;
-            return runCiStep(this.env, provider, {
+            return runCiStep(this.env, {
               ...runContext,
               label: options.name,
               attempt: ctx.attempt,
@@ -173,21 +161,42 @@ export abstract class CIWorkflow<
           );
       });
 
-    const checkout = async (
+    const checkout = (
       options: CheckoutOptions = {}
     ): Promise<CiRunnerResult> => {
-      const prepared = prepareCheckoutRunner(
-        await getSourceControl().getSourceCheckout(source)
-      );
-      const result = await invoke({
+      const runnerOptions: RunnerOptions = {
         name: options.name ?? 'checkout',
-        command: prepared.command,
-        env: prepared.env,
+        command: CHECKOUT_COMMAND,
         outputs: [{ path: './' }],
         key: () => p.sha,
         config: options.config,
+      };
+      return runners.run(runnerOptions, [], () => {
+        const config = resolveRunnerConfig(runnerOptions);
+        return step
+          .do(runnerOptions.name, config.workflow, async (ctx) => {
+            const repository = await this.getProvider(p.repo, p.owner);
+            const prepared = await prepareCheckoutRunner(repository, p.sha);
+            try {
+              return await runCiStep(this.env, {
+                ...runContext,
+                label: runnerOptions.name,
+                attempt: ctx.attempt,
+                command: runnerOptions.command,
+                commandTimeoutMs: config.commandTimeoutMs,
+                outputs: runnerOptions.outputs ?? [],
+                key: p.sha,
+                outputTtlSeconds: config.outputTtlSeconds,
+                env: prepared.env,
+              });
+            } finally {
+              await prepared.revokeCredentials();
+            }
+          })
+          .then((output) =>
+            Object.freeze({ ...output, outputs: [...output.outputs] })
+          );
       });
-      return result;
     };
 
     return Object.freeze({ checkout, runner: invoke });

@@ -15,6 +15,8 @@ type Secrets = {
 // bindings and the concrete CI_WORKFLOW payload belong to the deployable Worker.
 // Applications intersect this with their Wrangler-generated bindings.
 export type Bindings = Secrets & {
+  // Required by the default Artifacts repository provider; plugins may omit it.
+  ARTIFACTS?: Artifacts;
   BACKUP_BUCKET: R2Bucket;
   BACKUP_BUCKET_NAME: string;
   SANDBOX: DurableObjectNamespace<import('./ci/sandbox').CiSandbox>;

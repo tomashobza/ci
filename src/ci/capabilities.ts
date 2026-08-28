@@ -3,12 +3,6 @@
 
 import { z } from 'zod';
 import type { Bindings } from '../env';
-import type { SourceControlProviderDefinition } from '../pipeline';
-import type {
-  SourceControlProvider,
-  SourceControlSource,
-} from '../source-control';
-import type { SourceControlAdapter } from '../source-control-adapter';
 import {
   lookupStepOutputCache,
   publishStepOutputCache,
@@ -40,7 +34,6 @@ export type CiRunStepInput = {
   cwd?: string;
   commandTimeoutMs?: number;
   provider: string;
-  providerData: unknown;
   source: { owner: string; repo: string; ref?: string; sha: string };
   instanceId: string;
   attempt?: number;
@@ -56,7 +49,6 @@ export type CiRunStepInput = {
 export type CiRunStepResult = StepResult;
 
 type PreparedStep = {
-  source: SourceControlSource;
   extraEnv: Record<string, string>;
 };
 
@@ -64,34 +56,18 @@ type PreparedStep = {
  * Runs one explicit-output step. A valid output manifest skips the command;
  * otherwise all declared outputs are regenerated and published together.
  */
-export async function runCiStep<
-  TProvider extends SourceControlProviderDefinition,
->(
+export async function runCiStep(
   env: Bindings,
-  sourceControl: SourceControlAdapter<TProvider>,
   input: CiRunStepInput
 ): Promise<CiRunStepResult> {
-  sourceControl.assertSource({
-    provider: input.provider,
-    owner: input.source.owner,
-    repo: input.source.repo,
-  });
-  const sourceControlProvider = sourceControl.create(env);
-  const prepared = await prepareStep(env, sourceControlProvider, input);
+  const prepared = await prepareStep(env, input);
   const cacheKey = await resolveConfiguredCacheKey(
     input,
     Object.keys(prepared.extraEnv)
   );
-  const handle = await sourceControlProvider.startStepNotification({
-    source: prepared.source,
-    instanceId: input.instanceId,
-    label: input.label,
-    command: input.command,
-  });
-
   return withStepNotification(
     {
-      handle,
+      handle: null,
       label: input.label,
       command: input.command,
       sensitiveValues: Object.values(prepared.extraEnv),
@@ -104,12 +80,9 @@ export async function runCiStep<
 /** Prepares a step without materializing source implicitly. */
 async function prepareStep(
   env: Bindings,
-  sourceControlProvider: SourceControlProvider,
   input: CiRunStepInput
 ): Promise<PreparedStep> {
-  const source = { ...input.source, providerData: input.providerData };
-  const extraEnv = resolveStepEnv(env, input);
-  return { source, extraEnv };
+  return { extraEnv: resolveStepEnv(env, input) };
 }
 
 /** Builds command environment without exposing values to cache fingerprints. */

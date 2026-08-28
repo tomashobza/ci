@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
 import type { Bindings } from '../env';
-import type { CloudflareArtifacts } from '../pipeline';
-import type { SourceControlProvider } from '../source-control';
-import type { SourceControlAdapter } from '../source-control-adapter';
 import type { OutputHandle } from './output';
 
 const mocks = vi.hoisted(() => ({
@@ -44,9 +41,8 @@ describe('runCiStep', () => {
       status: 'hit',
       outputs,
     });
-    const { adapter, provider, succeed } = sourceControl();
 
-    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
+    const result = await runCiStep(fromPartial<Bindings>({}), {
       ...input,
       env: { TOKEN: 'rotating-secret', NODE_ENV: 'production' },
     });
@@ -75,24 +71,20 @@ describe('runCiStep', () => {
         outputPaths: ['dist', 'generated-types'],
       }
     );
-    expect(provider.getSourceCheckout).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
     expect(mocks.publishStepOutputCache).not.toHaveBeenCalled();
-    expect(succeed).toHaveBeenCalledWith(
-      expect.objectContaining({ cacheHit: true })
-    );
   });
 
   it('regenerates and publishes the complete output set after a miss', async () => {
-    const generated = [
-      output('new-dist', '/workspace/dist'),
-      output('new-types', '/workspace/generated-types'),
-    ];
-    mocks.run.mockResolvedValue(successfulRun(generated));
-    const { adapter, succeed } = sourceControl();
+    mocks.run.mockResolvedValue(
+      successfulRun([
+        output('new-dist', '/workspace/dist'),
+        output('new-types', '/workspace/generated-types'),
+      ])
+    );
     const source = output('source', '/workspace');
 
-    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
+    const result = await runCiStep(fromPartial<Bindings>({}), {
       ...input,
       inputs: [source],
     });
@@ -129,16 +121,12 @@ describe('runCiStep', () => {
         ttlSeconds: 30 * 24 * 60 * 60,
       }
     );
-    expect(succeed).toHaveBeenCalledWith(
-      expect.objectContaining({ cacheHit: false })
-    );
   });
 
-  it('always executes a step with no outputs and creates no cache entry', async () => {
+  it('always executes a step with no key and no outputs', async () => {
     mocks.run.mockResolvedValue(successfulRun([]));
-    const { adapter } = sourceControl();
 
-    const result = await runCiStep(fromPartial<Bindings>({}), adapter, {
+    const result = await runCiStep(fromPartial<Bindings>({}), {
       ...input,
       outputs: [],
       key: undefined,
@@ -161,15 +149,14 @@ describe('runCiStep', () => {
       .mockResolvedValueOnce(
         successfulRun([output('second-dist', '/workspace/dist')])
       );
-    const { adapter } = sourceControl();
     const unkeyed = {
       ...input,
       outputs: [{ path: 'dist' }],
       key: undefined,
     };
 
-    const first = await runCiStep(fromPartial<Bindings>({}), adapter, unkeyed);
-    const second = await runCiStep(fromPartial<Bindings>({}), adapter, unkeyed);
+    const first = await runCiStep(fromPartial<Bindings>({}), unkeyed);
+    const second = await runCiStep(fromPartial<Bindings>({}), unkeyed);
 
     expect(first.outputs[0]!.identity).not.toBe(second.outputs[0]!.identity);
     expect(mocks.run).toHaveBeenCalledTimes(2);
@@ -180,15 +167,14 @@ describe('runCiStep', () => {
 
   it('caches successful completion for a keyed outputless step', async () => {
     mocks.run.mockResolvedValue(successfulRun([]));
-    const { adapter } = sourceControl();
     const keyed = { ...input, outputs: [], key: 'integration-key' };
 
-    const first = await runCiStep(fromPartial<Bindings>({}), adapter, keyed);
+    const first = await runCiStep(fromPartial<Bindings>({}), keyed);
     mocks.lookupStepOutputCache.mockResolvedValue({
       status: 'hit',
       outputs: [],
     });
-    const second = await runCiStep(fromPartial<Bindings>({}), adapter, keyed);
+    const second = await runCiStep(fromPartial<Bindings>({}), keyed);
 
     expect(first).toMatchObject({ outputs: [], skipped: false });
     expect(second).toMatchObject({
@@ -203,14 +189,9 @@ describe('runCiStep', () => {
     );
   });
 
-  it('rejects a blank configured key', async () => {
-    const { adapter } = sourceControl();
-
+  it('rejects a blank resolved key', async () => {
     await expect(
-      runCiStep(fromPartial<Bindings>({}), adapter, {
-        ...input,
-        key: '   ',
-      })
+      runCiStep(fromPartial<Bindings>({}), { ...input, key: '   ' })
     ).rejects.toThrow('key must not be empty');
     expect(mocks.run).not.toHaveBeenCalled();
   });
@@ -226,20 +207,13 @@ describe('runCiStep', () => {
       stored = outputs;
       return Promise.resolve();
     });
-    const generated = [output('generated-dist', '/workspace/dist')];
-    mocks.run.mockResolvedValue(successfulRun(generated));
-    const { adapter } = sourceControl();
-    const oneOutput = {
-      ...input,
-      outputs: [{ path: 'dist' }],
-    };
-
-    const first = await runCiStep(
-      fromPartial<Bindings>({}),
-      adapter,
-      oneOutput
+    mocks.run.mockResolvedValue(
+      successfulRun([output('generated-dist', '/workspace/dist')])
     );
-    const second = await runCiStep(fromPartial<Bindings>({}), adapter, {
+    const oneOutput = { ...input, outputs: [{ path: 'dist' }] };
+
+    const first = await runCiStep(fromPartial<Bindings>({}), oneOutput);
+    const second = await runCiStep(fromPartial<Bindings>({}), {
       ...oneOutput,
       source: {
         ...oneOutput.source,
@@ -254,19 +228,17 @@ describe('runCiStep', () => {
   });
 
   it('injects requested deployment credentials', async () => {
-    const generated = [
-      output('dist', '/workspace/dist'),
-      output('types', '/workspace/generated-types'),
-    ];
-    mocks.run.mockResolvedValue(successfulRun(generated));
-    const { adapter } = sourceControl();
+    mocks.run.mockResolvedValue(
+      successfulRun([
+        output('dist', '/workspace/dist'),
+        output('types', '/workspace/generated-types'),
+      ])
+    );
 
     await runCiStep(
       fromPartial<Bindings>({
-        CLOUDFLARE_DEPLOY_API_TOKEN: 'deploy-token',
-        CLOUDFLARE_ACCOUNT_ID: 'ci-host-account',
+        CLOUDFLARE_DEPLOY_API_TOKEN: 'deployment-token',
       }),
-      adapter,
       {
         ...input,
         cloudflareCredentials: { accountId: 'deployment-account' },
@@ -277,17 +249,15 @@ describe('runCiStep', () => {
       expect.objectContaining({
         extraEnv: {
           CLOUDFLARE_ACCOUNT_ID: 'deployment-account',
-          CLOUDFLARE_API_TOKEN: 'deploy-token',
+          CLOUDFLARE_API_TOKEN: 'deployment-token',
         },
       })
     );
   });
 
-  it('requires a deployment API token when credentials are requested', async () => {
-    const { adapter } = sourceControl();
-
+  it('requires a deployment token when credentials are requested', async () => {
     await expect(
-      runCiStep(fromPartial<Bindings>({}), adapter, {
+      runCiStep(fromPartial<Bindings>({}), {
         ...input,
         cloudflareCredentials: true,
       })
@@ -298,10 +268,8 @@ describe('runCiStep', () => {
   });
 
   it('rejects malformed deployment credentials before execution', async () => {
-    const { adapter } = sourceControl();
-
     await expect(
-      runCiStep(fromPartial<Bindings>({}), adapter, {
+      runCiStep(fromPartial<Bindings>({}), {
         ...input,
         cloudflareCredentials: 'invalid' as never,
       })
@@ -317,13 +285,11 @@ describe('runCiStep', () => {
       logs: { stdout: 'ok', stderr: '' },
       preview: { stdout: 'ok', stderr: '' },
     });
-    const { adapter, fail } = sourceControl();
 
-    await expect(
-      runCiStep(fromPartial<Bindings>({}), adapter, input)
-    ).rejects.toThrow('build did not produce its declared outputs');
+    await expect(runCiStep(fromPartial<Bindings>({}), input)).rejects.toThrow(
+      'build did not produce its declared outputs'
+    );
     expect(mocks.publishStepOutputCache).not.toHaveBeenCalled();
-    expect(fail).toHaveBeenCalledOnce();
   });
 
   it('rejects generated outputs at unexpected paths', async () => {
@@ -333,11 +299,10 @@ describe('runCiStep', () => {
         output('types', '/workspace/generated-types'),
       ])
     );
-    const { adapter } = sourceControl();
 
-    await expect(
-      runCiStep(fromPartial<Bindings>({}), adapter, input)
-    ).rejects.toThrow('build produced outputs at unexpected paths');
+    await expect(runCiStep(fromPartial<Bindings>({}), input)).rejects.toThrow(
+      'build produced outputs at unexpected paths'
+    );
     expect(mocks.publishStepOutputCache).not.toHaveBeenCalled();
   });
 
@@ -348,15 +313,13 @@ describe('runCiStep', () => {
       preview: { stdout: '', stderr: 'token=super-secret' },
       outputs: [],
     });
-    const { adapter, fail } = sourceControl();
 
-    const failure = await runCiStep(fromPartial<Bindings>({}), adapter, {
+    const failure = await runCiStep(fromPartial<Bindings>({}), {
       ...input,
       env: { API_TOKEN: 'super-secret' },
     }).catch((error) => error);
 
     expect(failure.message).toContain('token=[REDACTED]');
-    expect(JSON.stringify(fail.mock.calls)).not.toContain('super-secret');
     expect(mocks.publishStepOutputCache).not.toHaveBeenCalled();
   });
 });
@@ -374,29 +337,8 @@ function successfulRun(outputs: OutputHandle[]) {
   };
 }
 
-function sourceControl() {
-  const succeed = vi.fn().mockResolvedValue(undefined);
-  const fail = vi.fn().mockResolvedValue(undefined);
-  const provider = fromPartial<SourceControlProvider<CloudflareArtifacts>>({
-    getSourceCheckout: vi.fn().mockResolvedValue({
-      kind: 'archive',
-      url: 'https://example.com/source',
-    }),
-    startStepNotification: vi.fn().mockResolvedValue({ succeed, fail }),
-  });
-  const adapter = fromPartial<SourceControlAdapter<CloudflareArtifacts>>({
-    id: 'cloudflare-artifacts',
-    repository: { owner: 'cloudflare', repo: 'example' },
-    create: () => provider,
-    accepts: () => true,
-    assertSource: () => undefined,
-  });
-  return { adapter, provider, fail, succeed };
-}
-
 const input = {
   provider: 'cloudflare-artifacts',
-  providerData: { namespace: 'cloudflare' },
   source: {
     owner: 'cloudflare',
     repo: 'example',
