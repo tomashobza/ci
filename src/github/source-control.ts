@@ -10,25 +10,18 @@ import {
   type SourceControlSource,
 } from '../source-control';
 import {
-  githubFilesCacheKey,
-  listGitHubTreeBlobs,
-  type GitHubTreeBlob,
-} from './api';
-import {
   mapGitHubPushEventToCiParams,
   parseGitHubPushEvent,
   verifyGitHubWebhookSignature,
 } from './events';
 
 /**
- * Public, read-only GitHub source provider. Unavailable source fingerprints
- * safely bypass the runner cache.
+ * Public, read-only GitHub event and application source provider.
  */
 export class GitHubSourceControlProvider extends SourceControlProvider<GitHub> {
   constructor(
     private readonly webhookSecret: string,
-    private readonly repository: SourceControlRepositoryFilter,
-    private readonly fetcher: typeof fetch = fetch
+    private readonly repository: SourceControlRepositoryFilter
   ) {
     super();
   }
@@ -60,28 +53,6 @@ export class GitHubSourceControlProvider extends SourceControlProvider<GitHub> {
       kind: 'archive' as const,
       url: `https://codeload.github.com/${owner}/${repo}/tar.gz/${sha}`,
     };
-  }
-
-  async listTreeBlobs(
-    source: SourceControlSource,
-    paths: string[]
-  ): Promise<GitHubTreeBlob[] | null> {
-    this.assertRepository(source.owner, source.repo);
-    try {
-      return await listGitHubTreeBlobs(this.fetcher, source, paths);
-    } catch {
-      return null;
-    }
-  }
-
-  fileHash(source: SourceControlSource, files: string[]) {
-    this.assertRepository(source.owner, source.repo);
-    return githubFilesCacheKey(this.fetcher, source, files);
-  }
-
-  async getStepCredentialEnv(source: SourceControlSource) {
-    this.assertRepository(source.owner, source.repo);
-    return {};
   }
 
   private assertRepository(owner: string, repo: string) {

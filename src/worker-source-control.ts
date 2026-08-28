@@ -3,4 +3,6 @@
 
 export { cloudflareArtifacts, github } from './source-control-adapter';
 export { GitHubWebhookSignatureError } from './github/events';
+export { githubRepository } from './github/repository';
+export type { GitHubRepositoryInput } from './github/repository';
 export type { SourceControlAdapter } from './source-control-adapter';

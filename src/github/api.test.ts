@@ -1,109 +1,77 @@
 import { describe, expect, it, vi } from 'vitest';
-import { githubFilesCacheKey, listGitHubTreeBlobs } from './api';
+import { readGitHubCommit, readGitHubTree } from './api';
 
-const source = {
-  owner: 'cloudflare',
-  repo: 'workers-sdk',
-  sha: 'commit-sha',
-};
+const source = { owner: 'cloudflare', repo: 'workers-sdk' };
 
-describe('GitHub API', () => {
-  it('returns matching blob hashes from the commit tree', async () => {
-    const fetcher = responses(
-      jsonResponse({ tree: { sha: 'root-tree' } }),
+describe('GitHub object reader', () => {
+  it('reads a commit root tree', async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse({ tree: { sha: 'root-tree' } }));
+
+    await expect(
+      readGitHubCommit(fetcher, source, 'commit-sha')
+    ).resolves.toEqual({ treeHash: 'root-tree' });
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://api.github.com/repos/cloudflare/workers-sdk/git/commits/commit-sha',
+      githubRequest()
+    );
+  });
+
+  it('reads one tree level in the repository handle shape', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({
-        truncated: false,
         tree: [
-          { path: 'package.json', type: 'blob', sha: 'blob-package' },
-          { path: 'README.md', type: 'blob', sha: 'blob-readme' },
-          { path: 'packages', type: 'tree', sha: 'tree-packages' },
           {
-            path: 'packages/app/package.json',
+            path: 'package.json',
+            mode: '100644',
             type: 'blob',
-            sha: 'blob-app-package',
+            sha: 'blob-package',
           },
           {
-            path: 'vendor/submodule',
-            type: 'commit',
-            sha: 'submodule-commit',
+            path: 'packages',
+            mode: '040000',
+            type: 'tree',
+            sha: 'tree-packages',
           },
         ],
       })
     );
 
-    await expect(
-      listGitHubTreeBlobs(fetcher, source, [
-        'package.json',
-        'packages/**/package.json',
-      ])
-    ).resolves.toEqual([
-      { path: 'package.json', sha: 'blob-package' },
-      { path: 'packages/app/package.json', sha: 'blob-app-package' },
-    ]);
-    expect(fetcher).toHaveBeenNthCalledWith(
-      1,
-      'https://api.github.com/repos/cloudflare/workers-sdk/git/commits/commit-sha',
-      githubRequest()
-    );
-    expect(fetcher).toHaveBeenNthCalledWith(
-      2,
-      'https://api.github.com/repos/cloudflare/workers-sdk/git/trees/root-tree?recursive=1',
-      githubRequest()
+    await expect(readGitHubTree(fetcher, source, 'root-tree')).resolves.toEqual(
+      [
+        {
+          name: 'package.json',
+          mode: '100644',
+          type: 'blob',
+          hash: 'blob-package',
+        },
+        {
+          name: 'packages',
+          mode: '040000',
+          type: 'tree',
+          hash: 'tree-packages',
+        },
+      ]
     );
   });
 
-  it('hashes exact files independently of declaration order', async () => {
-    const tree = {
-      truncated: false,
-      tree: [
-        { path: 'package.json', type: 'blob', sha: 'blob-package' },
-        { path: 'package-lock.json', type: 'blob', sha: 'blob-lock' },
-      ],
-    };
-    const first = await githubFilesCacheKey(
-      responses(
-        jsonResponse({ tree: { sha: 'root-tree' } }),
-        jsonResponse(tree)
-      ),
-      source,
-      ['package-lock.json', 'package.json']
-    );
-    const second = await githubFilesCacheKey(
-      responses(
-        jsonResponse({ tree: { sha: 'root-tree' } }),
-        jsonResponse(tree)
-      ),
-      source,
-      ['package.json', 'package-lock.json']
-    );
-
-    expect(first).toBe(second);
-  });
-
-  it('returns an unavailable fingerprint for a truncated tree', async () => {
-    const fetcher = responses(
-      jsonResponse({ tree: { sha: 'root-tree' } }),
-      jsonResponse({ truncated: true, tree: [] })
-    );
-
+  it('throws for failed or malformed API responses', async () => {
     await expect(
-      listGitHubTreeBlobs(fetcher, source, ['package.json'])
-    ).resolves.toBeNull();
-  });
-
-  it('throws when the GitHub API request fails', async () => {
-    const fetcher = responses(new Response(null, { status: 403 }));
-
-    await expect(
-      listGitHubTreeBlobs(fetcher, source, ['package.json'])
+      readGitHubCommit(
+        vi
+          .fn<typeof fetch>()
+          .mockResolvedValue(new Response(null, { status: 403 })),
+        source,
+        'commit-sha'
+      )
     ).rejects.toThrow('GitHub API request failed (403)');
-  });
-
-  it('rejects malformed GitHub API responses', async () => {
-    const fetcher = responses(jsonResponse({ tree: {} }));
-
     await expect(
-      listGitHubTreeBlobs(fetcher, source, ['package.json'])
+      readGitHubCommit(
+        vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ tree: {} })),
+        source,
+        'commit-sha'
+      )
     ).rejects.toThrow(/sha/);
   });
 });
@@ -112,10 +80,6 @@ function jsonResponse(value: unknown) {
   return new Response(JSON.stringify(value), {
     headers: { 'Content-Type': 'application/json' },
   });
-}
-
-function responses(...values: Response[]) {
-  return vi.fn<typeof fetch>(async () => values.shift()!);
 }
 
 function githubRequest() {

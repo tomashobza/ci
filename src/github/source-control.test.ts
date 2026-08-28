@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { GitHubSourceControlProvider } from './source-control';
 
 const source = {
@@ -85,31 +85,10 @@ describe('GitHubSourceControlProvider', () => {
       provider.getSourceCheckout({ ...source, repo: 'other' })
     ).rejects.toThrow('Unsupported GitHub repository: cloudflare/other');
   });
-
-  it('safely bypasses caching when source fingerprinting is unavailable', async () => {
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockRejectedValue(new Error('offline'));
-    const provider = createProvider({}, fetcher);
-
-    await expect(
-      provider.listTreeBlobs(source, ['package.json'])
-    ).resolves.toBeNull();
-    expect(fetcher).toHaveBeenCalledOnce();
-  });
-
-  it('does not expose source-control credentials', async () => {
-    const provider = createProvider();
-
-    await expect(provider.getStepCredentialEnv(source)).resolves.toEqual({});
-  });
 });
 
-function createProvider(
-  repository: { owner?: string; repo?: string } = {},
-  fetcher: typeof fetch = fetch
-) {
-  return new GitHubSourceControlProvider('webhook-secret', repository, fetcher);
+function createProvider(repository: { owner?: string; repo?: string } = {}) {
+  return new GitHubSourceControlProvider('webhook-secret', repository);
 }
 
 async function webhookEvent(payload: unknown, event = 'push') {

@@ -1,4 +1,5 @@
-import { CIWorkflow, github } from '@cloudflare/ci';
+import { CIWorkflow } from '@cloudflare/ci';
+import { github, githubRepository } from '@cloudflare/ci/worker/source-control';
 import type { CiContext, CiParams, GitHub } from '@cloudflare/ci';
 import type { WorkflowEvent, WorkflowStep } from 'cloudflare:workers';
 import type { Bindings } from './env';
@@ -8,8 +9,8 @@ import type { Bindings } from './env';
 export const sourceControl = github();
 
 export class CI extends CIWorkflow<GitHub, Bindings> {
-  static override getProvider() {
-    return sourceControl;
+  protected override getProvider(repoName: string, owner: string) {
+    return Promise.resolve(githubRepository({ owner, repo: repoName }));
   }
 
   protected async pipeline(
