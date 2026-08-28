@@ -1,0 +1,35 @@
+src/artifacts/runtime-types.ts
+  s_fa29b7b693a034::t_c25ceaa6ddc72a 1-13
+src/ci/capabilities.test.ts
+  s_21a69717618546::t_02d1f5b2058c8a 45,79-84,87,126,129,158-159,172,177,192,194,210-211,213-216,231-236,240,252,258,260,272,289-291,303-305,317
+src/index.ts
+  s_fa29b7b693a034::t_5f63a077267c93 4-5
+src/pipeline/ci-workflow.ts
+  s_21a69717618546::t_0c87c9cd3d07d1 4,23-25,29-30,49,54-55,61-70,81,91,96-98,102-104,119,135-140,143,164,167,169,173-198
+src/repository.test.ts
+  s_21a69717618546::t_0aae1ff4f86d2b 2,4,6,8-16,22-31,38-39,41-46,48-51,55,61-63,84,89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "51aaf274a7e4403d42449891f592cc5f2d252e58",
+  "prompts": {},
+  "sessions": {
+    "s_21a69717618546": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a01eba-e7b3-7b70-838c-36a45beff098",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Tomáš Hobza <hobza.tomas@gmail.com>"
+    },
+    "s_fa29b7b693a034": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a044a2-30ce-715d-ac0b-bd4a965814a8",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Tomáš Hobza <hobza.tomas@gmail.com>"
+    }
+  }
+}
