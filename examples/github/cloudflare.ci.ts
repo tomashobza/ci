@@ -13,6 +13,10 @@ export class CI extends CIWorkflow<GitHub, Bindings> {
     return Promise.resolve(githubRepository({ owner, repo: repoName }));
   }
 
+  protected override getRepositoryRemote(repoName: string, owner: string) {
+    return `https://github.com/${owner}/${repoName}.git`;
+  }
+
   protected async pipeline(
     _event: WorkflowEvent<CiParams<GitHub>>,
     _step: WorkflowStep,

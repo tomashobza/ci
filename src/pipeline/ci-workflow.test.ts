@@ -613,7 +613,8 @@ describe('CIWorkflow ci.runner', () => {
       expect.objectContaining({
         command: expect.stringContaining('git init -q .'),
         env: {
-          SOURCE_CONTROL_REMOTE: 'https://artifacts.example/repo.git',
+          SOURCE_CONTROL_REMOTE:
+            'https://0123456789abcdef0123456789abcdef.artifacts.cloudflare.net/git/cloudflare/example.git',
           SOURCE_CONTROL_REVISION: event.payload.sha,
           SOURCE_CONTROL_TOKEN: 'read-token',
         },

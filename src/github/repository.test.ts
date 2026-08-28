@@ -35,7 +35,6 @@ describe('githubRepository', () => {
         hash: 'package-hash',
       },
     ]);
-    expect(repository.remote).toBe('https://github.com/cloudflare/example.git');
     expect(repository.createToken).toBeUndefined();
   });
 });

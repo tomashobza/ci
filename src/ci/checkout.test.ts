@@ -6,7 +6,6 @@ describe('prepareCheckoutRunner', () => {
     const revokeToken = vi.fn().mockResolvedValue(true);
     const prepared = await prepareCheckoutRunner(
       {
-        remote: 'https://example.com/repo.git',
         readCommit: vi.fn(),
         readTree: vi.fn(),
         createToken: vi.fn().mockResolvedValue({
@@ -15,6 +14,7 @@ describe('prepareCheckoutRunner', () => {
         }),
         revokeToken,
       },
+      'https://example.com/repo.git',
       'abc123'
     );
 
@@ -32,10 +32,10 @@ describe('prepareCheckoutRunner', () => {
   it('prepares a public checkout without credentials', async () => {
     const prepared = await prepareCheckoutRunner(
       {
-        remote: 'https://github.com/cloudflare/example.git',
         readCommit: vi.fn(),
         readTree: vi.fn(),
       },
+      'https://github.com/cloudflare/example.git',
       'abc123'
     );
 

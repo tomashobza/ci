@@ -25,7 +25,7 @@ An ordered collection of output handles published and reused as one runner resul
 _Avoid_: Output pointer set, partial cache result
 
 **Repository Handle**:
-An ArtifactsRepo-shaped object that exposes a Git remote and immutable commit/tree reads; non-Artifact sources adapt to this shape.
+An ArtifactsRepo-shaped object that exposes immutable commit/tree reads and optional access tokens; non-Artifact sources adapt to this shape.
 _Avoid_: Source-control adapter, generic provider
 
 **Checkout**:

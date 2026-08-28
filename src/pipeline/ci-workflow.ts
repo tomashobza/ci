@@ -70,6 +70,15 @@ export abstract class CIWorkflow<
     return artifacts.get(repoName);
   }
 
+  /** Returns the Git remote for the native Artifacts repository. */
+  protected getRepositoryRemote(repoName: string, owner: string): string {
+    const accountId = this.env.CLOUDFLARE_ACCOUNT_ID;
+    if (!/^[a-f\d]{32}$/i.test(accountId)) {
+      throw new Error('Invalid Cloudflare account ID');
+    }
+    return `https://${accountId}.artifacts.cloudflare.net/git/${owner}/${repoName}.git`;
+  }
+
   /**
    * Validates the event source and runs the configured pipeline.
    * This method is owned by the engine; subclasses should implement `pipeline`.
@@ -176,7 +185,11 @@ export abstract class CIWorkflow<
         return step
           .do(runnerOptions.name, config.workflow, async (ctx) => {
             const repository = await this.getProvider(p.repo, p.owner);
-            const prepared = await prepareCheckoutRunner(repository, p.sha);
+            const prepared = await prepareCheckoutRunner(
+              repository,
+              this.getRepositoryRemote(p.repo, p.owner),
+              p.sha
+            );
             try {
               return await runCiStep(this.env, {
                 ...runContext,
